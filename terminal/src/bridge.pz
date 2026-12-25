@@ -1,4 +1,4 @@
-// El plugin terminal, manejado por líneas JSON: lo lanza bin/serve.js, uno por
+// El plugin terminal, manejado por líneas JSON: lo lanza src/server.js, uno por
 // conexión. Lee {op, id, ...} de la entrada y contesta una línea por orden.
 !# import "terminal"
 

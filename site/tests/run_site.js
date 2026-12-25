@@ -90,6 +90,9 @@ try {
     const added = await s.get("/api/notes", post({ text: "hola ñ \"x\"\n2" }));
     check(added.status === 201 && JSON.parse(added.body)[0].text === "hola ñ \"x\"\n2" && JSON.parse(readFileSync(join(dir, "notes.json"), "utf8")).length === 1, "a POST saves next to the site: " + added.body);
     check((await s.get("/api/notes", post({ text: "" }))).status === 400 && (await s.get("/api/notes/1")).body.includes("hola") && (await s.get("/api/notes/9")).status === 404, "status, :id and null");
+    // U+2028 y U+2029 van tal cual en un JSON: no son un final de línea.
+    const odd = await s.get("/api/notes", post({ text: "a\u2028b\u2029c\u0085d\re" }));
+    check(odd.status === 201 && JSON.parse(odd.body)[1].text === "a\u2028b\u2029c\u0085d\re" && (await s.get("/notes")).status === 200 && s.code === null, "odd line breaks do not stop the server");
     check((await s.get("/api/notes", { ...post({}), body: "{" })).status === 400 && (await s.get("/api/notes", { method: "DELETE" })).status === 405, "bad JSON and method");
     check((await s.get("/api/notes", post({ text: "x" }, { origin: "http://evil.example" }))).status === 403, "another site cannot post");
     check((await s.get("/api/notes", post({ text: "x".repeat(2 << 20) }))).status === 413, "a body too long");
@@ -98,7 +101,7 @@ try {
     check(sent.status === 303 && sent.headers.location === "/notes", "a form goes back to its page");
     const written = (await s.get("/notes")).body;
     check(written.includes("&lt;b>of a form") || written.includes("&lt;b&gt;of a form") || written.includes("&#60;b&#62;of a form"), "and the page has it, escaped");
-    check(many.every((r) => r.status === 201) && JSON.parse((await s.get("/api/notes")).body).length === 32, "many at once, none lost");
+    check(many.every((r) => r.status === 201) && JSON.parse((await s.get("/api/notes")).body).length === 33, "many at once, none lost");
 
     // Cambiarlo en marcha, los errores y los tipos de respuesta.
     site(`!# export site
@@ -116,6 +119,8 @@ var site = {public: true, title: "Two", pages: {"/": "home.pz"}, api: {
     check(seen.q.b === "x y" && seen.headers["x-a"] === "2" && !seen.headers.cookie, "what a function receives, without the cookie");
     check((await s.get("/slow")).body === '{"n":1}' && (await s.get("/slow")).body === '{"n":2}', "it can wait, and keeps its variables");
     check((await s.get("/dies")).status === 500 && (await s.get("/slow")).body === '{"n":1}', "if it ends, it starts again");
+    site('!# export site\nvar site = {title: "Two", pages: {"/": "home.pz"}, api: {"/x": r => 1}};\n');
+    check(await until(async () => (await s.get("/")).status === 500) && (await s.get("/api/x")).status === 500 && s.out.includes("restart the server"), "without `public` it closes until it is restarted");
     site("!# export site\nvar site = {titel: 1};\n");
     check(await until(async () => (await s.get("/")).status === 500) && !(await s.get("/")).body.includes("titel") && s.out.includes('"titel" is not a setting'), "a wrong change is told here, not to visitors");
     check(readdirSync(dir).every((f) => !f.startsWith(".kintsugi-web")), "it leaves no files");
@@ -160,6 +165,7 @@ console.log(http.get("file:///etc/passwd") == null);
     wrong({ pages: { "/_web": "home.pz" } }, "for the server");
     wrong({ pages: { "x": "home.pz" } }, "must start with /");
     wrong({ files: { "/": ".." } }, "outside the folder");
+    wrong({ files: { "/": "." } }, "has the programs");
     wrong({ api: { "FETCH /x": null } }, "POST /path");
     wrong({ public: true, terminal: true, pages: { "/": "home.pz" } }, "cannot give the terminal");
     wrong({ headers: { a: "x\r\ny" } }, "headers");

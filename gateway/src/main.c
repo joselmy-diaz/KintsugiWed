@@ -440,12 +440,45 @@ static bool del_demonio(Conexion* c) {
     return true;
 }
 
+// El saludo de TLS entero en su plazo, aunque llegue byte a byte.
+static bool aceptar_tls(Canal* c, double hasta) {
+    c->ssl = SSL_new(ctx_tls);
+    if (!c->ssl || !SSL_set_fd(c->ssl, c->fd)) return false;
+    int modo = fcntl(c->fd, F_GETFL);
+    if (modo < 0 || fcntl(c->fd, F_SETFL, modo | O_NONBLOCK) < 0) return false;
+    int r;
+    while ((r = SSL_accept(c->ssl)) <= 0) {
+        int motivo = SSL_get_error(c->ssl, r);
+        double queda = hasta - ahora();
+        if ((motivo != SSL_ERROR_WANT_READ && motivo != SSL_ERROR_WANT_WRITE) || queda <= 0) return false;
+        struct pollfd p = { c->fd, motivo == SSL_ERROR_WANT_READ ? POLLIN : POLLOUT, 0 };
+        if (poll(&p, 1, (int)(queda * 1000) + 1) < 0 && errno != EINTR) return false;
+    }
+    return fcntl(c->fd, F_SETFL, modo) == 0;
+}
+
+// Cuenta la conexión en su IP. false: ya tiene el máximo.
+static bool contar_ip(Conexion* c) {
+    c->ip_contada = ip_entrar(c->ip);
+    if (!c->ip_contada) registro("%s: too many connections from this address", c->ip);
+    return c->ip_contada;
+}
+
 static void atender(Conexion* c) {
     tiempo_limite(c->canal.fd, 15);
-    if (ctx_tls) {
-        c->canal.ssl = SSL_new(ctx_tls);
-        if (!c->canal.ssl || !SSL_set_fd(c->canal.ssl, c->canal.fd) || SSL_accept(c->canal.ssl) <= 0) return;
+    // Desde el principio: las que no llegan a decir nada también ocupan sitio.
+    // Detrás de un proxy (--trust-proxy) la IP se sabe al leer la cabecera.
+    bool tras_proxy = cfg.confiar_proxy && es_local(c->ip);
+    if (!tras_proxy && !contar_ip(c)) {
+        if (ctx_tls) return;
+        responder_http(&c->canal, "429 Too Many Requests", "too many connections\n");
+        // Lo que ya mandó, para que cerrar no le borre la respuesta.
+        shutdown(c->canal.fd, SHUT_WR);
+        tiempo_limite(c->canal.fd, 1);
+        (void)!recv(c->canal.fd, c->entrada, WS_MENSAJE_MAX, 0);
+        return;
     }
+    if (ctx_tls && !aceptar_tls(&c->canal, ahora() + 10)) return;
     // La cabecera HTTP, con su plazo.
     WsPeticion pet;
     long cabecera = 0;
@@ -472,14 +505,13 @@ static void atender(Conexion* c) {
             return;
         }
     }
-    // Detrás de un proxy local (--trust-proxy), la IP es la que él dice.
-    if (cfg.confiar_proxy && es_local(c->ip) && pet.ip_real[0]) snprintf(c->ip, sizeof c->ip, "%s", pet.ip_real);
-    if (!ip_entrar(c->ip)) {
-        registro("%s: too many connections from this address", c->ip);
-        responder_http(&c->canal, "429 Too Many Requests", "too many connections\n");
-        return;
+    if (tras_proxy) {   // la IP es la que él dice
+        if (pet.ip_real[0]) snprintf(c->ip, sizeof c->ip, "%s", pet.ip_real);
+        if (!contar_ip(c)) {
+            responder_http(&c->canal, "429 Too Many Requests", "too many connections\n");
+            return;
+        }
     }
-    c->ip_contada = true;
     char aceptar[32];
     ws_aceptar(pet.clave, aceptar, sizeof aceptar);
     char r[256];

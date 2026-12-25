@@ -7,9 +7,9 @@
 // terminal de C); al cerrarse la página se cierran sus terminales.
 
 import { spawn } from "node:child_process";
-import { createInterface } from "node:readline";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
+import { parseLine, readLines } from "../../bin/lines.js";
 import { TEXT, openWebSocket, refuse } from "../../bin/websocket.js";
 
 const bridge = fileURLToPath(new URL("./bridge.pz", import.meta.url));
@@ -29,9 +29,9 @@ function startBridge(cli, onExit) {
     child.on("error", (e) => { process.stderr.write(`terminal: ${cli}: ${e.message}\n`); end(); });
     child.on("exit", end);
     child.stdin.on("error", end);
-    createInterface({ input: child.stdout }).on("line", (line) => {
+    readLines(child.stdout, (line) => {
         if (!line.startsWith("=")) { process.stderr.write(`${line}\n`); return; }
-        waiting.shift()?.(JSON.parse(line.slice(1)).value ?? null);
+        waiting.shift()?.(parseLine(line.slice(1))?.value ?? null);
     });
     return {
         call: (request) => new Promise((resolve) => {

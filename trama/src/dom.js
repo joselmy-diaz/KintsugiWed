@@ -92,6 +92,11 @@ export function mountDom(container, view, options = {}) {
         document.body.style.background = root.style.background;
     }
     if (!served) container.appendChild(root);
+    if (options.layer) {   // debajo de la interfaz: un juego
+        options.layer.mount(root);
+        root.style.background = "transparent";
+        root.style.zIndex = "1";
+    }
     // Encima de la vista: lo que se arrastra y lo que se despide.
     const over = document.createElement("div");
     over.className = "trama-root";
@@ -123,7 +128,8 @@ export function mountDom(container, view, options = {}) {
         keys.update();
         drawCanvases(root, view);
         for (const video of root.querySelectorAll("video[data-autoplay]")) {
-            if (video.tramaStarted) continue;
+            // Aún sin su archivo (screen/src/html.js lo pide a la app): fallaría.
+            if (video.tramaStarted || video.src.startsWith("data:")) continue;
             video.tramaStarted = true;
             // Los navegadores bloquean el autoplay con sonido: entonces se silencia.
             video.play()?.catch?.(() => { video.muted = true; video.play().catch(() => {}); });
@@ -263,7 +269,7 @@ export function mountDom(container, view, options = {}) {
         /** Los colores de alrededor, con el tema de ahora. */
         recolor: () => {
             const { background, color, colorScheme } = Object.assign(document.createElement("i"), { style: rootCss(view.theme) }).style;
-            Object.assign(root.style, { background, color, colorScheme });
+            Object.assign(root.style, { background: options.layer ? "transparent" : background, color, colorScheme });
             over.style.color = color;
             if (bodyLike) document.body.style.background = background;
         },

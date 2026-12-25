@@ -100,6 +100,11 @@ typedef struct {
     const char *host;   // NULL = 127.0.0.1
     uint16_t port;      // 0 = uno libre (ver trama_web_server_port)
     bool log_requests;
+    // Otros nombres con los que se llega (detrás de un proxy). Siempre valen
+    // las direcciones IP, localhost y `host`; con otro nombre, se niega: podría
+    // ser el de una web ajena apuntado a esta máquina (DNS rebinding).
+    const char *const *domains;
+    size_t domain_count;
 } TramaWebServerOptions;
 
 // Abre el puerto y atiende en un hilo propio.

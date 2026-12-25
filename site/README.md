@@ -25,7 +25,8 @@ var site = {
 ```
 
 Los cambios en los `.pz` se ven al recargar la página, sin reiniciar. `port`,
-`public`, `terminal`, `apps` y `hours` solo se leen al arrancar.
+`public`, `terminal`, `apps` y `hours` solo se leen al arrancar; si `public` cambia, el
+sitio deja de contestar hasta que lo reinicies.
 
 ## La configuración
 
@@ -35,7 +36,7 @@ Los cambios en los `.pz` se ven al recargar la página, sin reiniciar. `port`,
 | `head` | HTML tal cual para el `<head>` de todas |
 | `pages` | `{"/ruta": "programa.pz"}` o `{program, title, description, head}`. Lo de `:nombre` llega en `args()` |
 | `not_found` | El programa para lo que no existe (con un 404); la ruta, en `args()` |
-| `files` | `{"/ruta": "carpeta"}`: lo único que se sirve de la carpeta del sitio. Las imágenes de un programa también tienen que estar ahí |
+| `files` | `{"/ruta": "carpeta"}`: lo único que se sirve de la carpeta del sitio. Las imágenes de un programa también tienen que estar ahí. No puede ser una carpeta que tenga los programas |
 | `api` | `{"POST /ruta/:id": función}`; sin método, GET y POST |
 | `redirects` | `{"/vieja": "/nueva"}` |
 | `theme` | Un tema (`"nord"`), un `.conf`, un objeto de colores o `{light: ..., dark: ...}`: el que pida el navegador |
@@ -61,7 +62,8 @@ Reciben `{method, path, params, query, headers, body, json}` y dan:
 Corren en el servidor con todos los plugins (`fs`, `daemon`, `http`...) y pueden
 usar `await`. Van **de una en una**: una que tarda hace esperar a las demás (30 s
 como mucho). Lo que guardan en variables se pierde al reiniciarse o al cambiar un
-`.pz`; lo que tenga que durar, a un archivo o al demonio.
+`.pz`; lo que tenga que durar, a un archivo o al demonio. `KINTSUGI_REMOTE` y su token
+son para las páginas: `site.pz` no los recibe.
 
 ## En las páginas
 

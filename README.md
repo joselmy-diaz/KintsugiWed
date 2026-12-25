@@ -6,8 +6,10 @@ Lo que corre fuera del escritorio, en el navegador o detrás de un servidor:
 |---|---|---|
 | [`vm/`](vm/README.md) | La VM en JavaScript: ejecuta el mismo `.kbc` que compila `kintsugictl`, en el navegador y en Node | Hecha |
 | [`trama/`](trama/README.md) | Trama para el DOM: `trama.window`, `trama.element` y las utilidades de estilo como HTML y CSS (el mismo que TramaWeb) | Hecha, sin el parser de `.trama` |
+| [`karakuri/`](karakuri/README.md) | Karakuri para el navegador: los juegos 2D con WebGL 2 y su interfaz de Trama en HTML encima | Hecha |
 | [`terminal/`](terminal/README.md) | La terminal en el navegador: el plugin `terminal` y su servidor (una shell de esta máquina, solo en 127.0.0.1) | Hecha |
 | [`screen/`](screen/README.md) | Las apps instaladas en la página: corren en esta máquina, sin ventana (`--apps`) | Hecha |
+| [`host/`](host/README.md) | `kintsugi-web`: el servidor de esas páginas en C, sin Node (menos `--site`) | Hecho |
 | [`site/`](site/README.md) | Una página web entera en Kintsugi: páginas, configuración y funciones del servidor en un `site.pz` | Hecha |
 | [`gateway/`](gateway/README.md) | `kintsugi-gateway`: WebSocket (con TLS) hacia el socket local del demonio, con tokens remotos firmados | Hecha |
 | [`server/`](server/README.md) | TramaWeb: sirve un documento `.trama` (el servidor ejecuta Trama en C y el navegador solo dibuja) | Hecho |
@@ -33,9 +35,19 @@ node bin/kintsugi-web.js --site site/example/site.pz --open   # site/README.md
 
 ## Ver un `.pz` en el navegador
 
+Con el servidor nativo ([`host/`](host/README.md)) no hace falta Node:
+
+```sh
+kintsugi-web app.pz carpeta/ --open
+kintsugi-web --apps --terminal
+```
+
+Con el de Node, que además tiene `--site`, las mismas opciones:
+
 ```sh
 node bin/kintsugi-web.js app.pz carpeta/ --open      # http://127.0.0.1:8090/app
 node bin/kintsugi-web.js terminal.pz --terminal      # con una shell (terminal/README.md)
+node bin/kintsugi-web.js --server app.pz carpeta/    # app.pz corre en este equipo; el navegador enseña su interfaz
 node bin/kintsugi-web.js carpeta/ --apps             # y las apps instaladas (screen/README.md)
 ```
 

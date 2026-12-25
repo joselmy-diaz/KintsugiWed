@@ -1,0 +1,69 @@
+// El plugin terminal para una página, manejado por líneas: lo lanza el kintsugi-web
+// nativo (host/src/stream.c), uno por conexión. Aquí se llevan las terminales de la
+// página; el servidor solo pasa las líneas. (Con Node: bridge.pz y server.js.)
+//
+//   entra  M{json}   un mensaje de la página: {op, id, ...}
+//          P         mira qué cambió
+//   sale   ={json}   un mensaje para la página
+//          .         ya se miró
+//          !         el mensaje no valía: se cierra
+!# import "terminal"
+
+var MAX_TERMINALS = 16;
+var all = [];   // {page, id, scroll, force, info}: page es el id que usa la página
+
+function send(json) { console.log("=" + json); }
+
+function open(m) {
+    var ok = type(m.id) == "number" && math.floor(m.id) == m.id && !all.some(t => t.page == m.id) && all.length < MAX_TERMINALS;
+    var id = ok ? terminal.open(m.options ?? {}) : null;
+    if (id == null) { send(to_json({id: m.id, failed: true})); return; }
+    all.push({page: m.id, id: id, scroll: 0, force: true, info: ""});
+}
+
+function message(m) {
+    if (m.op == "open") { open(m); return; }
+    var t = all.find(x => x.page == m.id);
+    if (t == null) { return; }
+    if (m.op == "scroll") {
+        t.scroll = math.max(0, math.floor(number(m.lines) ?? 0));
+        t.force = true;
+    } else if (m.op == "close") {
+        all = all.filter(x => x.page != t.page);
+        terminal.close(t.id);
+    } else if (m.op == "key") {
+        terminal.key(t.id, m.key);
+    } else if (m.op == "write") {
+        terminal.write(t.id, m.text);
+    } else if (m.op == "paste") {
+        terminal.paste(t.id, m.text);
+    } else if (m.op == "resize") {
+        t.force = true;
+        terminal.resize(t.id, m.cols, m.rows);
+    }
+}
+
+function look(t) {
+    var info = terminal.info(t.id);
+    if (info == null) { return; }
+    var screen = info.changed || t.force ? terminal.screen(t.id, {scroll: t.scroll}) : null;
+    t.force = false;
+    var text = to_json(info);
+    if (screen != null || text != t.info) {
+        // La página espera screen: null, y to_json no escribe los null.
+        send("{\"id\":" + to_json(t.page) + ",\"info\":" + text + ",\"screen\":" + (screen == null ? "null" : to_json(screen)) + "}");
+    }
+    t.info = text;
+}
+
+var line = console.input();
+while (line != null) {
+    if (line == "P") {
+        for (t in all) { look(t); }
+        console.log(".");
+    } else {
+        var m = from_json(line.slice(1));
+        if (type(m) == "object" || type(m) == "dict") { message(m); } else { console.log("!"); }
+    }
+    line = console.input();
+}

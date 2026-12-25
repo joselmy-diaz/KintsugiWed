@@ -78,6 +78,10 @@ export function readConfig(raw, dir) {
         if (typeof path !== "string") throw new Error(`files, ${at}: give a folder`);
         return { at: address(at, "files").replace(/\/*$/, "/"), dir: find(path, `files, ${at}`, "dir") };
     }).sort((a, b) => b.at.length - a.at.length);
+    // Una carpeta de `files` se da entera: no puede tener los programas dentro.
+    for (const { at, dir: open } of site.files) {
+        if (inside(open, dir) || [...site.pages].some((p) => inside(open, p.file))) throw new Error(`files, ${at}: that folder has the programs of the site; put what visitors can see in its own folder`);
+    }
     site.api = routes(Object.keys(raw.api ?? {}).map((key) => {
         const [, method, path] = /^(?:([A-Z]+) +)?(\S+)$/.exec(key) ?? [];
         if (!path || (method && !["GET", "POST", "PUT", "PATCH", "DELETE"].includes(method))) throw new Error(`api: "${key}" must be "/path" or "POST /path"`);

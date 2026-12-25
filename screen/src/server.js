@@ -1,9 +1,9 @@
-// Una app de esta máquina, en la página (bin/kintsugi-web.js --apps): corre aquí
+// Una app de esta máquina, en la página (bin/kintsugi-web.js --apps y --server): corre aquí
 // sin abrir ventana (el backend por un socket de Trama, TRAMA_REMOTE_FD) y por el
 // WebSocket va su documento (o sus fotogramas, si solo pinta) y vuelven los eventos.
 //
 // QUIEN ENTRE AQUÍ USA TUS APPS COMO TÚ: quien llama comprueba antes la sesión,
-// el Host y el Origin, y que la app sea de las instaladas.
+// el Host y el Origin, y que la app sea de las instaladas o de las de --server.
 //
 // Un mensaje de Trama (bindings/kintsugi/include/tk_remote.h o src/backend_remote.c) es un mensaje binario
 // del WebSocket; aquí solo se pone y se quita la longitud. De más salen E (texto:
@@ -13,13 +13,13 @@ import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { BINARY, openWebSocket, refuse } from "../../bin/websocket.js";
 
-const MAX_MESSAGE = 1 << 20;             // de la página: lo que se pega
+const MAX_MESSAGE = 4 << 20;             // de la página: un campo entero (lo mismo en page.js y en tk_remote.c)
 const MAX_FRAME = 8192 * 8192 * 4 + 64;  // de la app
 const MAX_CONNECTIONS = 8;
 const START_MS = 10000;                  // hasta el primer mensaje de la app
 const STOP_MS = 5000;                    // para que termine sola al cerrar la página
 
-function serve(req, socket, { program, args, env }, expires, onEnd) {
+function serve(req, socket, { program, args, env, cwd = homedir() }, expires, onEnd) {
     let child = null, ended = false, started = false, said = "";
     const stop = () => {   // la app ve que se fue la página y cierra su ventana
         if (!child || ended) return;
@@ -41,7 +41,7 @@ function serve(req, socket, { program, args, env }, expires, onEnd) {
     setTimeout(() => web.close(1008, "the session expired"), Math.max(0, expires - Date.now())).unref();
     const failed = (why) => { web.send(Buffer.from(`E${why}`)); web.close(1011, "the app could not start"); };
 
-    child = spawn(program, args, { cwd: homedir(), env: { ...env, TRAMA_REMOTE_FD: "3", TRAMA_REMOTE_HTML: "1" }, stdio: ["ignore", "pipe", "pipe", "pipe"] });
+    child = spawn(program, args, { cwd, env: { ...env, TRAMA_REMOTE_FD: "3", TRAMA_REMOTE_HTML: "1" }, stdio: ["ignore", "pipe", "pipe", "pipe"] });
     const late = setTimeout(() => { if (!started) failed("It did not send its window: it needs a Trama with TRAMA_REMOTE_FD"); }, START_MS);
     late.unref();
     // Lo que escribe la app, a la salida de errores; el final, por si no arranca.
@@ -76,7 +76,7 @@ function serve(req, socket, { program, args, env }, expires, onEnd) {
     });
 }
 
-/** Atiende los WebSocket: function (req, socket, {program, args, env}, cuándo caduca), para peticiones ya comprobadas. */
+/** Atiende los WebSocket: function (req, socket, {program, args, env, cwd}, cuándo caduca), para peticiones ya comprobadas. */
 export function screenServer() {
     let connections = 0;
     return (req, socket, launch, expires) => {

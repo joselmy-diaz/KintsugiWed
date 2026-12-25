@@ -55,12 +55,16 @@ function buildOnce(vm, view) {
     return buildDocument(node, vm.host.scriptPath || "", vm);
 }
 
+/** El tema, o una promesa con él si está en un archivo (la página lo pide). */
 function loadTheme(vm, spec) {
     if (spec === null || spec === undefined) spec = vm.host.theme ?? null;   // el que elige quien aloja el programa
     if (typeof spec === "string" && (spec.includes("/") || spec.endsWith(".conf")) && !spec.includes("=")) {
         const text = vm.host.readFile ? vm.host.readFile(spec) : null;
-        if (typeof text !== "string") throw new Error(`could not read the theme: ${spec}`);
-        return Theme.from(text);
+        const read = (found) => {
+            if (typeof found !== "string") throw new Error(`could not read the theme: ${spec}`);
+            return Theme.from(found);
+        };
+        return text instanceof Promise ? text.then(read) : read(text);
     }
     if (spec instanceof KDict) return Theme.from(Object.fromEntries(spec.entries()));
     return Theme.from(spec);
@@ -89,15 +93,19 @@ function routesOf(vm) {
 
 const now = () => (globalThis.performance ? performance.now() : Date.now()) / 1000;
 
-/** trama.window y trama.screen. */
-function openView(vm, args, screen, name) {
+/**
+ * trama.window y trama.screen. layer: lo que se pinta debajo de la interfaz (un juego:
+ * karakuri/), como trama_layer.h en C: mount(root), frame({dt, x, y, width, height}) y close().
+ */
+export function openView(vm, args, screen, name, layer = null) {
     let view = arg(args, 0);
     const options = arg(args, 1);
     const fail = (message) => { vm.log("ERROR", `${name}: ${message}`); return false; };
 
-    let theme;
+    let theme, themeFile = null;
     try {
         theme = loadTheme(vm, option(options, "theme", "tema"));
+        if (theme instanceof Promise) { themeFile = theme; theme = new Theme(); }   // mientras llega
     } catch (e) {
         return fail(e.message);
     }
@@ -156,6 +164,7 @@ function openView(vm, args, screen, name) {
     const stopTheme = follows ? host.watchTheme((spec) => {
         try { tramaView.setTheme(loadTheme(vm, spec)); dom?.recolor(); } catch (e) { vm.log("ERROR", `${name}: ${e.message}`); }
     }) : null;
+    themeFile?.then((found) => { tramaView.setTheme(found); dom?.recolor(); }).catch((e) => vm.log("ERROR", `${name}: ${e.message}`));
     const onState = () => tramaView.refresh();   // datos que llegan solos (el demonio)
     vm.stateListeners.add(onState);
     let resolveClosed;
@@ -166,6 +175,7 @@ function openView(vm, args, screen, name) {
     tramaView.onClose = () => {
         openViews.get(vm.life).delete(tramaView);
         if (ticker) ticker.stop();
+        layer?.close();
         stopRoutes();
         stopTheme?.();
         vm.stateListeners.delete(onState);
@@ -173,14 +183,19 @@ function openView(vm, args, screen, name) {
         resolveClosed(true);
     };
     if (container && container.ownerDocument) {
-        dom = mountDom(container, tramaView, { width, height, fullscreen: screen });
+        try {
+            dom = mountDom(container, tramaView, { width, height, fullscreen: screen, layer });
+        } catch (e) {   // la capa no se puede pintar
+            tramaView.close();
+            return fail(e.message);
+        }
         tramaView.measure = dom.measure;
         tramaView.onReplay = dom.replay;
     }
 
     // Frames: solo hacen falta con onframe (animaciones) o con un límite
     // (pruebas); si no, se pinta cuando hay un evento o una espera termina.
-    if (frames || isCallable(onframe)) {
+    if (frames || isCallable(onframe) || layer) {
         const started = now();
         let last = started, count = 0;
         const raf = globalThis.requestAnimationFrame && container ? globalThis.requestAnimationFrame.bind(globalThis) : null;
@@ -192,9 +207,9 @@ function openView(vm, args, screen, name) {
             const t = now();
             if (maxFps > 0 && count > 0 && t - last < 1 / maxFps) { schedule(); return; }
             count++;
+            const box = dom ? dom.box() : { x: 0, y: 0, width: width || 1280, height: height || 720 };
             if (isCallable(onframe)) {
                 const info = new KDict("tree");
-                const box = dom ? dom.box() : { x: 0, y: 0, width: width || 1280, height: height || 720 };
                 const put = (k, v) => info.put(k, Number.isFinite(v) ? v : 0);
                 put("time", t - started); put("dt", t - last); put("frame", count);
                 put("x", box.x); put("y", box.y); put("width", box.width); put("height", box.height);
@@ -203,6 +218,7 @@ function openView(vm, args, screen, name) {
                 put("screen_height", globalThis.screen?.height || box.height);
                 vm.call(onframe, [info]);
             }
+            layer?.frame({ dt: count > 1 ? t - last : 0, ...box });
             last = t;
             if (tramaView.update()) dom?.update();
             if (frames && count >= frames) { tramaView.close(); return; }

@@ -1,8 +1,9 @@
 // La ventana de una app que corre en la máquina, en toda la página. La app manda
 // su documento y aquí se dibuja con HTML (html.js); si solo puede mandar píxeles
-// (un juego, un Trama de antes), se pintan en un <canvas> (pixels.js).
+// (un Trama anterior), se pintan en un <canvas> (pixels.js).
 
 const encoder = new TextEncoder(), decoder = new TextDecoder();
+const MAX_MESSAGE = 4 << 20;               // más, y se cortaría la conexión (server.js)
 const TEXT_BYTES = 31;                     // lo que cabe en TramaInput.text
 const STYLE = `html,body{margin:0;height:100%;overflow:hidden;background:#15191f}
 .end{position:fixed;inset:0;z-index:2000;display:grid;place-content:center;justify-items:center;gap:1em;background:#15191fdd;color:#e6e6e6;font:16px system-ui;text-align:center;padding:1em}
@@ -37,7 +38,13 @@ export function show({ name, title, icon, url }) {
     if (icon) make("link", { rel: "icon", href: icon }, document.head);
     const socket = new WebSocket(url);
     socket.binaryType = "arraybuffer";
-    const send = (...m) => { if (socket.readyState === 1) socket.send(message(...m)); };
+    /** false si no cabe en un mensaje. */
+    const send = (...m) => {
+        const data = message(...m);
+        if (data.length > MAX_MESSAGE) return false;
+        if (socket.readyState === 1) socket.send(data);
+        return true;
+    };
     let problem = "", shown = null, kind = "";
 
     const resize = () => {
@@ -57,12 +64,15 @@ export function show({ name, title, icon, url }) {
     const receive = async (data) => {
         const view = new DataView(data), type = String.fromCharCode(view.getUint8(0));
         const text = () => decoder.decode(new Uint8Array(data, 1));
-        if (type === "T") document.title = text() || title;
+        if (type === "T") {
+            document.title = text() || title;
+            await shown?.message(type, view, data, text);
+        }
         else if (type === "P") navigator.clipboard?.writeText(text()).catch(() => {});
         else if (type === "E") problem = text();
         else {
             if (type === "J") await use("html"); else if (type === "F") await use("pixels");
-            shown?.message(type, view, data, text);
+            await shown?.message(type, view, data, text);
         }
     };
     let turn = Promise.resolve();   // en orden, aunque haya que cargar un módulo

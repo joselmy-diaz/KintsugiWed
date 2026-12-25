@@ -26,6 +26,8 @@ static void usage(FILE *out) {
         "Options:\n"
         "  --host ADDRESS       address to listen on (default 127.0.0.1;\n"
         "                       use 0.0.0.0 to accept other machines)\n"
+        "  --domain NAME        name visitors use to get here, behind a proxy (repeat\n"
+        "                       for more; addresses and localhost always work)\n"
         "  --port N             port (default 8080; 0 picks a free one)\n"
         "  --theme FILE         Trama theme file (theme.conf)\n"
         "  --max-sessions N     visitors kept in memory (default 200)\n"
@@ -51,6 +53,8 @@ int main(int argc, char **argv) {
     const char *document = NULL;
     const char *host = "127.0.0.1";
     const char *theme = NULL;
+    const char *domains[16];
+    size_t domain_count = 0;
     unsigned long port = 8080;
     unsigned long max_sessions = 0;
     unsigned long idle_timeout = 0;
@@ -65,6 +69,13 @@ int main(int argc, char **argv) {
             return 0;
         } else if (strcmp(argument, "--host") == 0 && next) {
             host = next;
+            i++;
+        } else if (strcmp(argument, "--domain") == 0 && next) {
+            if (domain_count == sizeof(domains) / sizeof(domains[0])) {
+                fprintf(stderr, "❌ Too many --domain (at most 16)\n");
+                return 2;
+            }
+            domains[domain_count++] = next;
             i++;
         } else if (strcmp(argument, "--port") == 0) {
             if (!parse_unsigned(next, 65535, &port)) {
@@ -130,7 +141,9 @@ int main(int argc, char **argv) {
     TramaWebServerOptions server_options = {
         .host = host,
         .port = (uint16_t)port,
-        .log_requests = !quiet
+        .log_requests = !quiet,
+        .domains = domains,
+        .domain_count = domain_count
     };
     TramaWebServer *server = trama_web_server_start(app, &server_options, error, sizeof(error));
     if (!server) {

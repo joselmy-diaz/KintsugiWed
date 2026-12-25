@@ -85,7 +85,10 @@ export async function start({ kbc, args = [], daemon, terminal: shell, themes, a
         if (!response.ok) throw new Error(`${kbc}: ${response.status} ${response.statusText}`);
         // Las líneas para los errores (NOMBRE.kbc.map, si kintsugictl lo dejó).
         const map = await fetch(new URL(`${base.href}.map`)).then((r) => (r.ok ? r.text() : null), () => null);
-        vm.load(await response.arrayBuffer(), { debugMap: map });
+        const code = await response.arrayBuffer();
+        // Un juego: Karakuri solo se carga si el programa lo nombra.
+        if (new TextDecoder("latin1").decode(code).includes("karakuri")) vm.plugins.karakuri = (await import("../../karakuri/src/index.js")).default;
+        vm.load(code, { debugMap: map });
         await vm.run();
     } catch (e) {
         show(`${e instanceof KbcError ? "" : "error: "}${e.message}\n`);

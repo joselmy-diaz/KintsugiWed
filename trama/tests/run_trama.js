@@ -88,6 +88,18 @@ function App() {
 trama.window(App);
 `;
 
+/** theme: "mi.conf": la página lo pide y llega después. */
+async function themeFileTest() {
+    writeFileSync(join(work, "themefile.pz"), '!# import "trama"\nfunction App() { return <ui><text>x</text></ui>; }\ntrama.window(App, {theme: "mine.conf"});\n');
+    let view = null, asked = "";
+    const running = run("themefile", { onView: (v) => { view = v; }, readFile: async (path) => { asked = path; return "canvas = #010203\n"; } });
+    await sleep(20);
+    const canvas = view?.theme.colors.canvas.slice(0, 3).join();
+    view?.close();
+    const { errors } = await running;
+    return asked === "mine.conf" && canvas === "1,2,3" && !errors ? [] : [`  asked ${asked}, canvas ${canvas}: ${errors}`];
+}
+
 async function staticTest() {
     writeFileSync(join(work, "site.pz"), SITE_PZ);
     let view = null;
@@ -483,7 +495,7 @@ function typesTest() {
 let failed = 0, passed = 0;
 try {
     cpSync(src, work, { recursive: true });
-    const tests = [...SCRIPTS.map((n) => [n, () => scriptTest(n)]), ["events", eventsTest], ["html", htmlTest], ["static", staticTest],
+    const tests = [...SCRIPTS.map((n) => [n, () => scriptTest(n)]), ["events", eventsTest], ["html", htmlTest], ["static", staticTest], ["theme file", themeFileTest],
         ["styles", stylesTest], ["motion", motionTest],
         ["browser routes", routesTest], ["fields", fieldsTest], ["daemon", daemonTest], ["types", typesTest]];
     for (const [name, fn] of tests) {

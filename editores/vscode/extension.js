@@ -187,7 +187,7 @@ const WINDOW_OPTIONS = {
     title: 'Window title',
     width: 'Width in pixels (without width and height it opens maximized)',
     height: 'Height in pixels',
-    theme: 'Theme of the app: a preset ("nord", "light"...) or a .conf file. The user\'s theme (kintsugictl theme) wins over it',
+    theme: 'Theme of the app: a preset ("nord", "light"...) or a .conf file. The user\'s theme (trama theme) wins over it',
     frames: 'Close after N frames (tests)',
     capture: 'Save a PNG of the last frame',
     x: 'Where to open the window on the desktop (with y)',

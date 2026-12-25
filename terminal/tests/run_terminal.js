@@ -2,7 +2,7 @@
 // El servidor de verdad con el plugin de la VM web: abrir, escribir, teclas,
 // tamaño, historial y fin; las páginas, y lo que se rechaza (clave, origen, Host).
 //
-// uso: node run_terminal.js [kintsugictl]   (con el plugin terminal instalado)
+// uso: node run_terminal.js [kintsugictl] [kintsugi-web]   (con el plugin terminal instalado)
 
 import { spawn } from "node:child_process";
 import { request } from "node:http";
@@ -11,11 +11,13 @@ import { RemoteView } from "../../screen/src/html.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { KDict, toPlain, toValue } from "../../vm/src/values.js";
+import { toPlain, toValue } from "../../vm/src/values.js";
 import plugin from "../src/index.js";
 import { chunks, message } from "../../screen/src/page.js";
 
 const cli = process.argv[2] || "kintsugictl";
+// El servidor que se prueba: el de Node o, si se da, el nativo (host/).
+const web = process.argv[3] || process.execPath, webArgs = process.argv[3] ? [] : [fileURLToPath(new URL("../../bin/kintsugi-web.js", import.meta.url))];
 const work = mkdtempSync(join(tmpdir(), "kintsugi-web-test-"));
 mkdirSync(join(work, "apps"));
 mkdirSync(join(work, "run"), { mode: 0o700 });
@@ -52,7 +54,7 @@ writeFileSync(join(work, "share/kintsugi/icons/a.svg"), "<svg/>");
 entry("notes", join(work, "share/kintsugi/icons/a.svg"));
 entry("spy", join(work, "outside.txt"));
 entry("broken", "");   // se llama como un programa
-const server = spawn(process.execPath, [fileURLToPath(new URL("../../bin/kintsugi-web.js", import.meta.url)), join(work, "apps"), "--port", "0", "--terminal", "--apps", "--kintsugictl", cli],
+const server = spawn(web, [...webArgs, join(work, "apps"), "--port", "0", "--terminal", "--apps", "--kintsugictl", cli],
                      { env: { ...process.env, XDG_DATA_HOME: join(work, "share"), XDG_RUNTIME_DIR: join(work, "run"), KINTSUGI_REMOTE: "ws://x/" }, stdio: ["ignore", "pipe", "inherit"] });
 let passed = 0, failed = 0;
 const check = (cond, what) => { if (cond) passed++; else { failed++; console.log(`FAIL: ${what}`); } };
@@ -101,6 +103,10 @@ try {
     for (let i = 0; i < 20; i++) { await sleep(10); if (!p.call("screen", quiet)?.includes("fijo")) lost = true; }
     check(!lost, "the screen stays when only the info changes");
     p.call("close", quiet);
+    // U+2028 dentro de una respuesta, y el token del demonio, que no es para la terminal.
+    const strange = p.call("open", { command: "printf 'a\\342\\200\\250b\\342\\200\\251c\\n'; echo \"tok[$KINTSUGI_REMOTE_TOKEN$KINTSUGI_REMOTE]\"; sleep 60" });
+    check(await until(() => p.screen(strange).includes("tok[]")) && server.exitCode === null, "odd line breaks do not stop the server, and the daemon token is not in the shell");
+    p.call("close", strange);
     p.call("key", t, "Return");
     check(await until(() => !p.call("info", t).alive) && p.call("info", t).exit_code === 3, "the exit code arrives");
     check(p.call("close", t) && p.call("close", other) && p.call("info", t) === null, "close");
@@ -159,8 +165,130 @@ try {
         check(view.bindValue("name") === "ZOE", "and the program has the last word");
         check(view.dispatch("input", [index(4)], "99") === "50" && last().value === "50", "a number stays in its limits");
         check(view.openMenu(null).length === 0, "without a menu it asks nothing");
+
+        // Cada menú, a quien lo pidió, aunque uno venga vacío.
+        view.receive({ rev: 3, seen: 0, menu: true, values: { name: "ZOE", age: "30" } });
+        const one = view.openMenu(null), firstSeq = last().seq, two = view.openMenu(null);
+        view.showMenu({ seq: last().seq, items: [{ label: "two" }] });
+        view.showMenu({ seq: firstSeq, items: [] });
+        check((await one).length === 0 && (await two)[0].label === "two", "each menu goes to who asked for it");
+        const three = view.openMenu(null);
+        view.dispatch("input", [index(3)], "typed");
+        view.another();
+        check((await three).length === 0 && view.bindValue("name") === "ZOE", "another window: what was pending is dropped");
+
+        // Una imagen que no llegó se vuelve a pedir con otro documento, no antes.
+        const asked = () => sent.filter(([type, src]) => type === "I" && src === "a.png").length, before = asked();
+        view.image("a.png", new Uint8Array());
+        view.paint();
+        check(asked() === before, "an image that did not come is not asked again and again");
+        view.receive({ rev: 4, seen: 0, values: { name: "", age: "" }, doc, points: {}, files: { "a.png": "1" } });
+        check(asked() === before + 1, "but it is with the next document");
+
+        // Lo que no cabe en un mensaje no se manda ni se da por guardado.
+        const full = new RemoteView((type) => type !== "E", () => {});
+        full.receive({ rev: 1, seen: 0, values: { name: "", age: "" }, doc, points: {}, files: {}, theme: { colors: {}, sizes: {} } });
+        let refused = "";
+        try { full.dispatch("input", [full.nodes.findIndex((x) => x?.index === 3)], "long"); } catch (e) { refused = e.message; }
+        check(refused.includes("4 MB") && full.bindValue("name") === "", "a text too long is told");
         view.close();
     }
+
+    // Trama de verdad al otro lado, con el código de la página (si está su plugin).
+    {
+        writeFileSync(join(work, "real.pz"), `!# import "trama"
+let n = 0;
+let name = "";
+function add() { n = n + 1; }
+function menu(e) { return [{label: "Reset", onselect: () => { n = 0; }}]; }
+function App() { return <ui><column><button onClick={add}>Add</button><text>count {n} {name}</text><input bind={name}/></column></ui>; }
+trama.window(App, {title: "Real", menu: menu});
+console.log("closed", n, name);
+`);
+        const child = spawn(cli, [join(work, "real.pz")], { env: { ...process.env, TRAMA_REMOTE_FD: "3", TRAMA_REMOTE_HTML: "1" }, stdio: ["ignore", "pipe", "pipe", "pipe"] });
+        let said = "", ended = false, all = Buffer.alloc(0);
+        for (const o of [child.stdout, child.stderr]) o.on("data", (d) => { said += d; });
+        child.on("close", () => { ended = true; });
+        const put = (...m) => { const body = Buffer.from(message(...m)), head = Buffer.alloc(4); head.writeUInt32LE(body.length); child.stdio[3].write(Buffer.concat([head, body])); };
+        const view = new RemoteView((...m) => { put(...m); return true; }, () => {});
+        child.stdio[3].on("error", () => {}).on("data", (d) => {
+            all = Buffer.concat([all, d]);
+            for (let n; all.length >= 4 && all.length >= 4 + (n = all.readUInt32LE()); all = all.subarray(4 + n)) {
+                const type = String.fromCharCode(all[4]), body = all.subarray(5, 4 + n).toString();
+                if (type === "J") { view.receive(JSON.parse(body)); put("A"); } else if (type === "O") view.showMenu(JSON.parse(body));
+            }
+        });
+        const opened = await until(() => view.root || ended);
+        if (ended && /trama/.test(said) && !view.root) console.log("skip: no trama plugin (KINTSUGI_PLUGIN_PATH)");
+        else {
+            const at = (tag) => view.nodes.findIndex((n) => n.name === tag);
+            check(opened && view.html.includes("count 0"), `a real app opens: ${said}`);
+            view.dispatch("onClick", [at("button")]);
+            view.dispatch("input", [at("input")], "Zoe \u2028ñ");
+            check(await until(() => view.html.includes("count 1Zoe \u2028ñ") || view.html.includes("count 1 Zoe \u2028ñ")), "a click and a text reach it: " + view.html.slice(-300));
+            const long = "x".repeat(2 << 20);
+            view.dispatch("input", [at("input")], long);
+            check(await until(() => view.values.name === long), "a text of 2 MB too");
+            const items = await view.openMenu(null);
+            check(items[0]?.label === "Reset", "its menu");
+            view.chooseMenu(0);
+            check(await until(() => view.html.includes("count 0")), "and what is chosen in it");
+            put("Q");
+            check(await until(() => ended) && said.includes("closed 0"), "it closes well");
+        }
+        child.kill();
+    }
+
+    // --server: un programa que corre en este equipo.
+    {
+        writeFileSync(join(work, "here.pz"), 'console.error("no window");\nexit(1);\n');
+        const other = spawn(web, [...webArgs, join(work, "apps"), "--server", join(work, "here.pz"), "--port", "0", "--kintsugictl", program],
+            { env: { ...process.env, XDG_RUNTIME_DIR: join(work, "run"), KINTSUGI_REMOTE: "ws://x/" }, stdio: ["ignore", "pipe", "ignore"] });
+        let out = "";
+        other.stdout.on("data", (d) => { out += d; });
+        await until(() => /key=[\w-]+\n/.test(out));
+        const [, at, own] = /(http:\/\/[\d.:]+)\/\?key=([\w-]+)/.exec(out);
+        const inside = { cookie: (await fetch(`${at}/?key=${own}`, { redirect: "manual" })).headers.get("set-cookie").split(";")[0] };
+        const get = async (path, headers = inside) => { const r = await fetch(at + path, { headers }); return [r.status, await r.text()]; };
+        const home = await get("/"), shown = await get("/here");
+        check(home[1].includes("runs on this computer") && home[1].includes('href="/hello"') && !home[1].includes("Installed apps"), "--server: in the list, without the installed apps");
+        check(shown[0] === 200 && shown[1].includes("/_screen/_run/here") && !shown[1].includes("_app.kbc"), "its page shows what runs here");
+        check((await get("/here/here.pz"))[0] === 404 && (await get("/here/_app.kbc"))[0] === 404 && (await get("/here", {}))[0] === 403, "its files are not given, and without a session nothing is");
+        const dial = (headers, path = "/_screen/_run/here") => new Promise((r) => { const s = new WebSocket(at.replace("http", "ws") + path, { headers }); s.onopen = () => { s.close(); r(true); }; s.onerror = () => r(false); });
+        rmSync(join(work, "ran"), { force: true });
+        check(!await dial({ origin: at }) && !await dial({ origin: "http://evil.example", ...inside }) && !await dial({ origin: at, ...inside }, "/_screen/_run/hello"), "nor from another page, nor a program that was not given");
+        check(!existsSync(join(work, "ran")), "and nothing ran");
+        check(await dial({ origin: at, ...inside }) && await until(() => existsSync(join(work, "ran"))), "with the session it runs");
+        const [ran, passedOn] = JSON.parse(readFileSync(join(work, "ran"), "utf8"));
+        check(ran.length === 1 && ran[0].endsWith("/here.pz") && passedOn === "", `only that program, without the daemon of the pages: ${ran}`);
+        rmSync(join(work, "ran"));
+        other.kill();
+    }
+
+    // --open: la clave no va en los argumentos, que los ve cualquier usuario del equipo.
+    {
+        mkdirSync(join(work, "bin"));
+        writeFileSync(join(work, "bin/xdg-open"), `#!/bin/sh\nprintf '%s ' "$@" > "${work}/opened.tmp"; env | grep -c KINTSUGI_REMOTE >> "${work}/opened.tmp"; mv "${work}/opened.tmp" "${work}/opened"\n`, { mode: 0o755 });
+        const other = spawn(web, [...webArgs, join(work, "apps"), "--port", "0", "--open", "--kintsugictl", cli],
+            { env: { ...process.env, PATH: `${join(work, "bin")}:${process.env.PATH}`, XDG_RUNTIME_DIR: join(work, "run"), KINTSUGI_REMOTE: "ws://x/", KINTSUGI_REMOTE_TOKEN: "secret-token" }, stdio: ["ignore", "pipe", "inherit"] });
+        let out = "";
+        other.stdout.on("data", (d) => { out += d; });
+        await until(() => existsSync(join(work, "opened")) && /key=/.test(out));
+        const [file, remotes] = readFileSync(join(work, "opened"), "utf8").trim().split(" "), link = /Open: (\S+)/.exec(out)[1];
+        check(!file.includes("key=") && remotes === "0" && (statSync(file).mode & 0o077) === 0 && readFileSync(file, "utf8").includes(link), `--open gives a private file, not the key: ${file}`);
+        other.kill();
+        check(await until(() => !existsSync(file)), "and it goes away with the server");
+    }
+
+    // Lo que hay junto a un programa no se abre como una página de este servidor.
+    writeFileSync(join(work, "apps", "x.svg"), "<svg xmlns='http://www.w3.org/2000/svg'><script>1</script></svg>");
+    writeFileSync(join(work, "apps", "x.html"), "<script>1</script>");
+    for (const f of ["x.svg", "x.html"]) {
+        const r = await fetch(`${ORIGIN}/hello/${f}`, { headers: { cookie } });
+        check(r.status === 200 && /^sandbox; default-src 'none'/.test(r.headers.get("content-security-policy")), `${f} is boxed`);
+    }
+    const crossed = await fetch(`${ORIGIN}/?key=${key}`, { redirect: "manual", headers: { "sec-fetch-site": "cross-site", cookie } });
+    check(crossed.status === 200 && crossed.headers.get("set-cookie") && (await crossed.text()).includes('content="0;url=/"'), "from another page, the key enters without a redirect");
 
     // Las apps instaladas.
     const home = (await get("/")).body;

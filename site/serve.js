@@ -2,7 +2,7 @@
 // Quien llama comprobó antes el Host y, si el sitio no es público, la sesión.
 
 import { realpathSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { inside } from "./config.js";
 import { firstHtml } from "./first.js";
 
@@ -25,11 +25,15 @@ export function siteServer(program, web) {
     let told = new Set();   // por qué una página va sin su primer HTML: se dice una vez
     program.onChange(() => { compiled = new Map(); told = new Set(); });
     const render = firstHtml();
+    const wasPublic = program.config().public;   // solo se elige al arrancar: así se mira la sesión
     const json = (res, status, value, headers) => web.send(res, status, "application/json", JSON.stringify(value), headers);
-    const build = async (file) => {
-        const app = compiled.get(file) ?? { file, kbc: null, map: null };
-        if (!app.kbc) { const error = await web.compile(app); if (error) return { error }; compiled.set(file, app); }
-        return app;
+    // Una vez por archivo, aunque lo pidan muchos o no compile: al cambiar, otra.
+    const build = (file) => {
+        if (!compiled.has(file)) {
+            const app = { file, kbc: null, map: null };
+            compiled.set(file, web.compile(app).then((error) => (error ? { error } : app)));
+        }
+        return compiled.get(file);
     };
 
     /** Las funciones de api de un camino, y la que atiende ese método. */
@@ -94,7 +98,11 @@ export function siteServer(program, web) {
         const problem = await program.ready(), site = program.config();
         if (problem) {
             process.stderr.write(`the site: ${problem}\n`);
-            return web.problem(res, "The site has a problem", site?.public ?? true ? "" : problem);
+            return web.problem(res, "The site has a problem", wasPublic ? "" : problem);
+        }
+        if (site.public !== wasPublic) {
+            process.stderr.write("the site: `public` changed; restart the server to apply it\n");
+            return web.problem(res, "The site has a problem", wasPublic ? "" : "`public` changed: restart the server");
         }
         if (await api(req, res, url, path, site)) return;
         if (req.method !== "GET" && req.method !== "HEAD") return web.send(res, 405, "text/plain", "method not allowed\n");
@@ -111,7 +119,7 @@ export function siteServer(program, web) {
             if (site.first_html && req.method === "GET") {
                 first = await render({ kbc: app.kbc, args: [...args, ...url.searchParams.getAll("arg")], themes: site.themes, scheme, address: `http://${req.headers.host}${url.pathname}${url.search}`, base: kbc },
                     (to, headers) => own(site, to, headers));
-                const why = first.why && `${page.program ?? site.not_found}: it opens without its first HTML: ${first.why}\n`;
+                const why = first.why && `${relative(program.dir, page.file)}: it opens without its first HTML: ${first.why}\n`;
                 if (why && !told.has(why)) { told.add(why); process.stderr.write(why); }
                 if (why) first = null;
             }

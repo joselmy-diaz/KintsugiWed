@@ -333,14 +333,14 @@ static void test_http(void) {
     char error[512] = { 0 };
     TramaWebApp *app = trama_web_app_create(DOCUMENT, NULL, error, sizeof(error));
     assert(app);
-    TramaWebServerOptions options = { .host = "127.0.0.1", .port = 0 };
+    TramaWebServerOptions options = { .host = "127.0.0.1", .port = 0, .domains = (const char *const[]){ "app.example" }, .domain_count = 1 };
     TramaWebServer *server = trama_web_server_start(app, &options, error, sizeof(error));
     if (!server) fprintf(stderr, "%s\n", error);
     assert(server);
     uint16_t port = trama_web_server_port(server);
     assert(port > 0);
 
-    char *page = http(port, "GET / HTTP/1.1\r\nHost: x\r\nCookie: trama_w=900\r\n\r\n");
+    char *page = http(port, "GET / HTTP/1.1\r\nHost: localhost\r\nCookie: trama_w=900\r\n\r\n");
     assert(strncmp(page, "HTTP/1.1 200 OK", 15) == 0);
     assert(strstr(page, "Content-Security-Policy:"));
     assert(strstr(page, "<div id=\"trama-root\" data-r=\""));
@@ -370,6 +370,20 @@ static void test_http(void) {
     assert(strncmp(range, "HTTP/1.1 206", 12) == 0 && strstr(range, "Content-Length: 10\r\n"));
     assert(strstr(range, "Content-Range: bytes 0-9/"));
     free(range);
+
+    // Otro nombre apuntado a esta máquina no entra.
+    const struct { const char *host; bool ok; } hosts[] = {
+        { "evil.example", false }, { "evil.example:80", false }, { "127.0.0.1.evil.example", false }, { "localhost.evil", false }, { "x", false },
+        { "127.0.0.1:8080", true }, { "[::1]:8080", true }, { "LOCALHOST", true }, { "a.localhost", true }, { "app.example:443", true }
+    };
+    for (size_t i = 0; i < sizeof(hosts) / sizeof(hosts[0]); i++) {
+        char ask[256];
+        snprintf(ask, sizeof(ask), "GET / HTTP/1.1\r\nHost: %s\r\n\r\n", hosts[i].host);
+        char *response = http(port, ask);
+        assert(strncmp(response, hosts[i].ok ? "HTTP/1.1 200" : "HTTP/1.1 403", 12) == 0);
+        assert(hosts[i].ok || !strstr(response, "trama_session"));
+        free(response);
+    }
 
     // Fuera de la carpeta, el propio documento o rutas raras: 404.
     const char *forbidden[] = {

@@ -7,7 +7,7 @@
 
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -34,6 +34,8 @@ const daemon = createServer((socket) => {
         }
     });
 });
+
+const until = async (f) => { for (let i = 0; i < 100; i++) { if (await f()) return true; await new Promise((r) => setTimeout(r, 20)); } return false; };
 
 /** Un WebSocket con sus mensajes y su cierre. */
 function open(port) {
@@ -96,6 +98,16 @@ try {
     for (let i = 0; i < 130; i++) answers.push(await many.next());
     check(answers.some((a) => a.code === "limit"), "at most 100 messages per second");
     many.ws.close();
+    good.ws.close();
+
+    // Las conexiones que no dicen nada cuentan: una dirección no ocupa todo.
+    await until(async () => { const r = await fetch(`http://127.0.0.1:${port}/health`).catch(() => null); return r?.ok; });
+    const silent = Array.from({ length: 4 }, () => connect(port, "127.0.0.1"));
+    for (const s of silent) s.on("error", () => {});
+    const health = async () => (await fetch(`http://127.0.0.1:${port}/health`, { headers: { connection: "close" } }).catch(() => null))?.status;
+    check(await until(async () => (await health()) === 429), "silent connections count for --max-per-ip");
+    for (const s of silent) s.destroy();
+    check(await until(async () => (await health()) === 200), "and leave their place when they close");
 } catch (e) {
     check(false, e.stack || String(e));
 }

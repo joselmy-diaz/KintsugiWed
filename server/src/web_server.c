@@ -41,6 +41,9 @@ struct TramaWebServer {
     int listener;
     uint16_t port;
     bool log_requests;
+    char listen_host[256];
+    const char *const *domains;   // de quien lo arrancó
+    size_t domain_count;
     pthread_t thread;
     pthread_mutex_t lock;
     pthread_cond_t idle;
@@ -53,6 +56,7 @@ typedef struct {
     char path[2048];
     char cookie_session[TRAMA_WEB_TOKEN_LENGTH + 1];
     unsigned cookie_width;
+    char host[256];        // el nombre de Host, sin el puerto ("" si no vino)
     bool has_trama_header;
     bool has_range;
     long long range_start;
@@ -249,6 +253,11 @@ static int read_request(int socket, Request *request, char *buffer, size_t capac
                 request->content_length = (size_t)parsed;
             } else if (strcasecmp(cursor, "Cookie") == 0) {
                 parse_cookies(request, value);
+            } else if (strcasecmp(cursor, "Host") == 0) {
+                size_t name = value[0] == '[' ? strcspn(value, "]") + 1 : strcspn(value, ":");
+                if (name >= sizeof(request->host) || name > strlen(value)) return 400;
+                memcpy(request->host, value, name);
+                request->host[name] = '\0';
             } else if (strcasecmp(cursor, "X-Trama") == 0) {
                 request->has_trama_header = strcmp(value, "1") == 0;
             } else if (strcasecmp(cursor, "Range") == 0) {
@@ -406,6 +415,22 @@ static int parse_nodes(const char *text, long *nodes, size_t capacity, size_t *c
         cursor = end;
     }
     return 0;
+}
+
+// ¿Se llega con un nombre de este servidor? Una web ajena puede apuntar el suyo a
+// esta máquina, y entonces el navegador le deja leer la página; una dirección IP no.
+// Sin Host (un cliente que no es un navegador) vale.
+static bool host_allowed(const TramaWebServer *server, const char *name) {
+    size_t length = strlen(name);
+    unsigned char address[sizeof(struct in6_addr)];
+    if (length == 0 || name[0] == '[') return true;   // [::1]: solo una IP va entre corchetes
+    if (inet_pton(AF_INET, name, address) == 1) return true;
+    if (strcasecmp(name, "localhost") == 0 || strcasecmp(name, server->listen_host) == 0) return true;
+    if (length > 10 && strcasecmp(name + length - 10, ".localhost") == 0) return true;
+    for (size_t i = 0; i < server->domain_count; i++) {
+        if (strcasecmp(name, server->domains[i]) == 0) return true;
+    }
+    return false;
 }
 
 static int serve_event(TramaWebServer *server, int socket, Request *request) {
@@ -630,7 +655,12 @@ static void *connection_thread(void *argument) {
     if (code > 0) {
         send_text(socket, code, status_text(code));
     } else if (code == 0) {
-        code = route(server, socket, &request);
+        if (host_allowed(server, request.host)) {
+            code = route(server, socket, &request);
+        } else {
+            code = 403;
+            send_text(socket, code, "unknown host name (trama-web --domain NAME allows it)");
+        }
         if (server->log_requests) {
             fprintf(stderr, "%s %s %d\n", request.method, request.path, code);
         }
@@ -746,6 +776,9 @@ TramaWebServer *trama_web_server_start(
     server->app = app;
     server->listener = listener;
     server->log_requests = options && options->log_requests;
+    snprintf(server->listen_host, sizeof(server->listen_host), "%s", host);
+    server->domains = options ? options->domains : NULL;
+    server->domain_count = options ? options->domain_count : 0;
     pthread_mutex_init(&server->lock, NULL);
     pthread_cond_init(&server->idle, NULL);
 

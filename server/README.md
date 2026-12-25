@@ -12,7 +12,8 @@ trama-web --host 0.0.0.0 app.trama                   # visible desde otras máqu
 trama-web --check app.trama                          # solo valida
 ```
 
-Opciones: `--host`, `--port` (`0` elige uno libre), `--theme`,
+Opciones: `--host`, `--domain` (el nombre con el que se llega, detrás de un proxy:
+con uno desconocido contesta 403; las IP y `localhost` siempre valen), `--port` (`0` elige uno libre), `--theme`,
 `--max-sessions N` (visitantes en memoria, 200 por defecto),
 `--idle-timeout SEG` (30 minutos por defecto), `--check`, `-q` (sin registro
 de peticiones) y `-h`.

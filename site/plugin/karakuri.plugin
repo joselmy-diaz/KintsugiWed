@@ -1,0 +1,4 @@
+# Karakuri en el navegador (karakuri/src/index.js), para compilar un juego aunque
+# el plugin de C no esté. kintsugi-web.js añade esta carpeta a KINTSUGI_PLUGIN_PATH.
+module karakuri
+window yes

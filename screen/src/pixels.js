@@ -1,5 +1,4 @@
-// Una app que pinta (un juego de Karakuri, o un Trama que no sabe mandar su
-// documento): los fotogramas en un <canvas>, y el ratón y el teclado de vuelta.
+// Una app que pinta (un juego de Karakuri): los fotogramas en un <canvas>, y el ratón y el teclado de vuelta.
 // Los mensajes, en Trama/src/backend_remote.c.
 
 import { keyName } from "../../trama/src/keys.js";

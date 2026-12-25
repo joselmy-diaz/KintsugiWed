@@ -7,7 +7,7 @@ import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import { rmSync, watch, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { createInterface } from "node:readline";
+import { parseLine, readLines } from "../bin/lines.js";
 import { readConfig } from "./config.js";
 
 const START_MS = 15000, CALL_MS = 30000, MAX_QUEUE = 100;
@@ -51,14 +51,12 @@ export function siteProgram(file, cli) {
             own.stdin.on("error", () => {});
             const dead = () => { if (child !== own) return; child = null; waiting?.(null); };
             own.on("error", dead);
-            const lines = createInterface({ input: own.stdout });
-            lines.on("line", (line) => {
+            readLines(own.stdout, (line) => {
                 if (child !== own) return;
-                if (line.startsWith(mark)) { waiting?.(JSON.parse(line.slice(mark.length))); return; }
+                if (line.startsWith(mark)) { waiting?.(parseLine(line.slice(mark.length))); return; }
                 said = `${said}${line}\n`.slice(-4000);
                 process.stderr.write(`${line.replaceAll(basename(main), "the site")}\n`);
-            });
-            lines.on("close", dead);
+            }, dead);
             const first = await next(START_MS);
             if (!first) return said.trim() || "it did not start";
             config = readConfig(first.site ?? null, dir);
