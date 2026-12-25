@@ -1,0 +1,15 @@
+!# import "trama"
+!# import "web"
+
+function App() {
+    return <ui p-0 center bg-canvas>
+        <column w-[520] h-auto p-8 gap-4 items-center>
+            <image src="public/icon.svg" width={72} height={72}/>
+            <text as="h1" text-[32]>My site</text>
+            <text text-muted>This page, its settings and its api are written in Kintsugi.</text>
+            <button id="open" w-auto href="/notes">Open the notes</button>
+        </column>
+        <button id="theme" absolute top-4 right-4 w-auto bg-surface onClick={() => { web.theme(web.theme() == "dark" ? "light" : "dark"); }}>Light / dark</button>
+    </ui>;
+}
+trama.window(App, {title: "My site"});

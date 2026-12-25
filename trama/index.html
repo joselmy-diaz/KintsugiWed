@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kintsugi</title>
+<style>
+  html, body { margin: 0; height: 100%; }
+</style>
+</head>
+<body>
+<!-- Ejecuta un .kbc con la VM web y su Trama en el DOM:
+     index.html?kbc=ruta/app.pz.kbc   (compílalo con: kintsugictl -i app.pz)
+     Sírvela con: node trama/bin/serve.js  (los módulos ES no cargan desde file://)
+     Con el demonio (kintsugi-gateway y un token de kintsugictl remote add):
+     index.html?kbc=app.pz.kbc&gateway=wss://casa:7443/#token=TOKEN
+     Para abrirlo en un sitio del programa (trama.route): index.html?kbc=app.pz.kbc#/notes/3
+     El token va tras # (el navegador no lo manda al servidor) y se borra de la barra. -->
+<script type="module">
+import { show, start } from "./src/page.js";
+
+const params = new URLSearchParams(location.search);
+const file = params.get("kbc");
+// El token remoto: del fragmento (y se quita de la barra y del historial). Lo
+// demás que va tras # es la ruta del programa: #/notes/3 (con token, &route=/notes/3).
+const secret = location.hash.startsWith("#/") ? new URLSearchParams() : new URLSearchParams(location.hash.slice(1));
+const token = secret.get("token");
+if (token) history.replaceState(null, "", location.pathname + location.search + (secret.get("route") ? `#${secret.get("route")}` : ""));
+const gateway = params.get("gateway");
+if (!file) show("usage: index.html?kbc=app.pz.kbc (compile it with: kintsugictl -i app.pz)\n");
+else await start({ kbc: file, daemon: gateway && token ? { url: gateway, token } : undefined });
+</script>
+</body>
+</html>

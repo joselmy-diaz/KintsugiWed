@@ -1,0 +1,18 @@
+!# import "trama"
+// Utilidades al estilo de Tailwind como atributos sin valor; con un booleano
+// se aplican o no (bg-primary={activa}).
+function Chip({texto, activa}) {
+    return <button p-2 rounded-full text-sm bg-primary={activa} bg-surface={!activa}>{texto}</button>;
+}
+console.log(trama.markup(<row gap-2 items-center md:flex-col 2xl:p-8>
+    <Chip texto="uno" activa={true}/>
+    <Chip texto="dos" activa={false}/>
+    <rect w-[120] h-2 bg-warning/50 rounded/>
+</row>));
+
+// El atributo escrito gana a la utilidad.
+console.log(trama.markup(<column padding="3" p-4 bg-[#102030]/>));
+
+// Errores: una utilidad que no existe o que la etiqueta no acepta.
+console.log(trama.check(() => <ui pp-4/>));
+console.log(trama.check(() => <ui><text p-4>x</text></ui>));

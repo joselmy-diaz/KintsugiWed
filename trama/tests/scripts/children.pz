@@ -1,0 +1,50 @@
+!# import "trama"
+// Lo que un componente recibe entre sus etiquetas, el texto seguido, class y
+// el orden de los atributos.
+
+let name = "Ana";
+let task = {title: "Paint", done: false};
+
+function Card({title, children}) {
+    return <column p-4 gap-2>
+        <text size="20">{title}</text>
+        {children}
+    </column>;
+}
+function Button(props) {
+    return <button p-2 {...props}>{props.children}</button>;
+}
+function App() {
+    return <ui>
+        <Card title="One"><text>a</text><text>b</text></Card>
+        <Card title="Two"/>
+        <text>Hello {name}, {1 + 1} times</text>
+        <row class="p-4 gap-2" p-2>loose {name}!</row>
+        <row class={false} px-2 p-4/>
+        <Button bg-danger p-6 class="rounded-lg">Go</Button>
+        <input bind={name} max-w-md/>
+        <row absolute top-4 -left-2 z-10 enter-pop exit-fade layout><text w-40 text-center font-bold>x</text></row>
+    </ui>;
+}
+console.log(trama.markup(App));
+
+function Editor(t) { return <input type="number" min="0" bind={t.title}/>; }
+console.log(trama.check(() => <ui><Editor title={task.title}/></ui>));
+let wrong = [
+    () => <ui><input type="nope" bind={name}/></ui>,
+    () => <ui><input type="number" min="5" max="1" bind={name}/></ui>,
+    () => <ui><row focus:bg-primary/></ui>,
+    () => <ui><row ring-2/></ui>,
+    () => <ui><row z-5000/></ui>,
+    () => <ui><row exit-expand/></ui>,
+    () => <ui><row justify-around/></ui>,
+    () => <ui><row wide:p-4/></ui>,
+    () => <ui><row disabled:bg-primary/></ui>,
+    () => <ui><row cursor-hand/></ui>,
+    () => <ui><row anchor-middle/></ui>,
+    () => <ui><text font-serif>x</text></ui>,
+    () => <ui><row text-center/></ui>,
+    () => <ui><row max-w-huge/></ui>,
+    () => <ui><button ease-jump>x</button></ui>
+];
+for (let i = 0; i < wrong.length; i++) console.log(trama.validate(wrong[i]).error);

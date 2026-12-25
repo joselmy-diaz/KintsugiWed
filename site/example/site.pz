@@ -1,0 +1,37 @@
+// Una página web entera en Kintsugi:
+//   node bin/kintsugi-web.js --site site/example/site.pz
+!# import "fs"
+!# export site
+
+var FILE = "notes.json";   // al lado de este archivo; no se sirve
+var notes = (fs.exists(FILE) ? fs.json(FILE) : null) ?? [];
+
+function add(request) {
+    var text = ("" + (request.json?.text ?? "")).trim();
+    if (text == "" || text.length > 200) { return {status: 400, body: {error: "Write from 1 to 200 characters"}}; }
+    notes.push({id: notes.length + 1, text: text, at: time()});
+    fs.write(FILE, notes);
+    return {status: 201, body: notes};
+}
+
+var site = {
+    title: "My site",
+    description: "A web page written in Kintsugi",
+    lang: "en",
+    theme: {light: "light", dark: "default"},   // el que pida el navegador
+    icon: "public/icon.svg",
+    pages: {
+        "/": "home.pz",
+        "/notes": {program: "notes.pz", title: "Notes"},
+        "/notes/:id": {program: "note.pz", title: "Note"}
+    },
+    not_found: "missing.pz",
+    files: {"/public": "public"},
+    redirects: {"/start": "/"},
+    headers: {"X-Made-With": "Kintsugi"},
+    api: {
+        "GET /api/notes": request => notes,
+        "POST /api/notes": add,
+        "/api/notes/:id": request => notes.find(n => "" + n.id == request.params.id)
+    }
+};

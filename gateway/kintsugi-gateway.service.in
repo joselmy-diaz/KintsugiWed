@@ -1,0 +1,21 @@
+# Servicio de systemd para kintsugi-gateway (no viene activado). Antes:
+# certificado en /etc/kintsugi/gateway/ y --gateway-user @KINTSUGI_GATEWAY_USER@
+# en la orden de kintsugi.service. Cómo funciona: gateway/README.md de KintsugiWed
+[Unit]
+Description=Kintsugi gateway (web pages using the daemon with remote tokens)
+Requires=kintsugi.service
+After=kintsugi.service network-online.target
+
+[Service]
+Type=simple
+User=@KINTSUGI_GATEWAY_USER@
+ExecStart=@CMAKE_INSTALL_PREFIX@/bin/kintsugi-gateway --listen 0.0.0.0:7443 --cert /etc/kintsugi/gateway/cert.pem --key /etc/kintsugi/gateway/key.pem
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

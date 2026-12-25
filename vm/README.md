@@ -1,0 +1,107 @@
+# VM de Kintsugi en JavaScript
+
+Ejecuta los `.kbc` (bytecode v8 y v9) que compila `kintsugictl`, con la misma
+semántica que la VM en C (`kit/vm/src/engine/executor.c`): números, textos
+por caracteres, `null` que no se imprime, objetos con claves ordenadas,
+closures, métodos de arreglos y textos, `await`.
+
+Sin dependencias: módulos ES que valen igual en el navegador y en Node (18
+o más).
+
+```sh
+kintsugictl -i app.pz                  # genera app.pz.kbc
+node vm/bin/kintsugi-vm.js app.pz.kbc
+```
+
+En una página:
+
+```js
+import { VM } from "./vm/src/index.js";
+
+const vm = new VM({ write: (text) => salida.textContent += text });
+vm.load(await (await fetch("app.pz.kbc")).arrayBuffer());
+await vm.run();          // true si acabó bien
+```
+
+## Opciones de `new VM({...})`
+
+| Opción | Para qué |
+|---|---|
+| `write(text)` | La salida del programa (`console.log`...). Por defecto, stdout en Node y `console.log` en el navegador |
+| `log(level, text)` | Errores y avisos de la VM (`"ERROR"`, `"WARN"`) |
+| `plugins` | Módulos además de los estándar: `{nombre: {name, functions}}`; con `global: true` las funciones van sueltas (como `main`) |
+| `host` | Lo que el anfitrión da a los plugins: `readFile(ruta)` para `open_file`, `clear()` para `console.clear`, `daemon: {url, token}` para que `daemon` se conecte solo, `WebSocket` si la plataforma no lo tiene, y lo de Trama (`mount`, `url`, `theme`: ver `../trama/README.md`) |
+| `name`, `root` | Nombre del ámbito del programa y el `root` compartido (varias VMs en una página) |
+
+`vm.run({ yieldEvery, maxSteps })`: cada cuántas instrucciones deja correr
+al navegador (por defecto 1 000 000) y un tope de instrucciones para código
+que no es de fiar.
+
+Un plugin es un objeto de funciones `(ctx, args, self) => valor`; `ctx.vm`
+es la VM. Una función que tarda devuelve un `Waiter` (una promesa): `await`
+en el script la espera sin bloquear la página. Con `new Waiter(p, {auto:
+true})` el script recibe el valor sin escribir `await` (así lo hace
+`daemon`).
+
+`vm.callTask(funcion, args)` llama a una función del programa como una
+tarea aparte (con su pila) y devuelve una promesa: la función puede usar
+`await` y, mientras espera, la página y otras tareas siguen. Lo usa Trama
+para los manejadores de eventos. `vm.call` es la llamada normal, que no
+puede esperar.
+
+## Qué tiene y qué no
+
+| Plugin | En la VM web |
+|---|---|
+| `console` | Todo, sin colores ANSI. En el navegador no hay terminal: `input` y `key` dan null, `tty` false y `width` 80 |
+| `math` | Todo |
+| `main` | `number`, `time`, `date`, `now`, `wait`, `wait_for`, `check`, `result`, `cancel`, `type`, `to_json`, `from_json`, `exit` (`vm.exitCode`); `env` y `args` si el anfitrión da `env` (objeto o función) y `args`; `open_file` si da `readFile` |
+| `vm` | `version`, `info`, `has`, `modules`, `functions`, `memory`, `memory_set` |
+| `parallel` | `map`, `run` y `cores`, con los mismos resultados pero en un solo hilo (por turnos): no va más deprisa |
+| `trama` | En `../trama` (se pasa con `plugins: {trama}`): ver su README |
+| `daemon` | Por `kintsugi-gateway` con un token remoto: `daemon.connect(url, token)`, `read`, `write`, `delete`, `wait`, `modules`, `module_exists`, `connected`, `info`, `close` y los módulos con `!# connect`. Sin conectar avisa una vez y da null. Ver `../gateway/README.md` |
+| `http` | `get`, `post`, `request` y `query`, con `fetch`: el mismo resultado que en C; una dirección relativa es de la página. A otro sitio, solo si él lo permite (CORS). Sin `download` |
+| `terminal` | En `../terminal`, con su servidor en marcha: ver su README |
+| `fs`, `ffi`, `dbus`, `http` | No: el navegador no da acceso a archivos ni a programas o bibliotecas nativas (`http` podría hacerse con `fetch`) |
+
+Límites que vienen de JavaScript (un solo hilo y sin bloquear):
+
+- `await` dentro de una función que llama código nativo (`a.map(x => await
+  x)`, un `sort` con `await`) no puede suspender: da `null` con un error.
+  Fuera de eso (`await` en el programa y en sus funciones) funciona igual
+  que en C.
+- `vm.run` y `vm.state` (VMs en otros hilos) no están.
+- Un número decimal con valor entero (`2.0`) se trata como entero: solo
+  cambia cómo se imprime dentro de un arreglo a partir de 1e6.
+
+## Pruebas
+
+```sh
+node vm/tests/run_lenguaje.js [kintsugictl] [nombre...]
+node vm/tests/fuzz_kbc.js [segundos] [semilla] [kintsugictl]
+```
+
+- `run_lenguaje.js`: los `tests/lenguaje/*.pz` de Kintsugi y los `.kbc` de
+  `tests/compat/v8`, con su `.esperado` (salta los que piden otra máquina, procesos
+  o archivos de verdad), y los propios de `tests/scripts/`, cuyo `.esperado` es lo
+  que imprime la VM en C.
+- `fuzz_kbc.js`: `.kbc` cambiados al azar: tienen que acabar en un error, nunca en
+  una excepción ni en un cuelgue.
+
+Buscan Kintsugi en `~/Desktop/Kintsugi` (al lado de la carpeta de los
+proyectos) o en `KINTSUGI_DIR`. En CTest: `WebVmLanguage` y `WebVmFuzz`.
+
+## Archivos
+
+- `src/kbc.js`: lee el `.kbc` (cabecera, valores serializados de DataCore,
+  operandos con referencias).
+- `src/values.js`: los valores (`KDict`, funciones, `Waiter`) y cómo se
+  imprimen y se comparan.
+- `src/vm.js`: el executor, las llamadas y `await`.
+- `src/json.js`: `to_json` y `from_json`.
+- `src/methods.js`: métodos de arreglos, textos y números.
+- `src/plugins/`: `console`, `math`, `main`, `vm`, `parallel`, `daemon` (cliente
+  WebSocket de la pasarela).
+
+Si cambia el formato del bytecode o un opcode, hay que cambiarlo aquí
+también (y en la VM de Android cuando exista).

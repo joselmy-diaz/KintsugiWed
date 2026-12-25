@@ -1,0 +1,7 @@
+# Compilado
+out/
+node_modules/
+*.kbc
+*.kbc.map
+# Lo que guarda el sitio de ejemplo
+/site/example/notes.json

@@ -1,0 +1,208 @@
+{
+  "Función": {
+    "prefix": "function",
+    "body": [
+      "function ${1:name}(${2}) {",
+      "\t$0",
+      "}"
+    ],
+    "description": "Declare a function"
+  },
+  "Componente de Trama": {
+    "prefix": "componente",
+    "body": [
+      "function ${1:Component}({${2:title}, children}) {",
+      "\treturn <column p-${3:4} gap-${4:2} rounded-lg bg-surface>",
+      "\t\t<text text-lg>{${2:title}}</text>",
+      "\t\t{children}",
+      "\t</column>;",
+      "}"
+    ],
+    "description": "Component function with destructured props (styles like Tailwind: p-4 bg-surface...)"
+  },
+  "if": {
+    "prefix": "if",
+    "body": [
+      "if (${1:condition}) {",
+      "\t$0",
+      "}"
+    ]
+  },
+  "if / else": {
+    "prefix": "ifelse",
+    "body": [
+      "if (${1:condition}) {",
+      "\t$2",
+      "} else {",
+      "\t$0",
+      "}"
+    ]
+  },
+  "while": {
+    "prefix": "while",
+    "body": [
+      "while (${1:condition}) {",
+      "\t$0",
+      "}"
+    ]
+  },
+  "for in": {
+    "prefix": "forin",
+    "body": [
+      "for (${1:item} in ${2:list}) {",
+      "\t$0",
+      "}"
+    ],
+    "description": "Loop over an array"
+  },
+  "for": {
+    "prefix": "for",
+    "body": [
+      "for (${1:i} = 0; ${1:i} < ${2:n}; ${1:i} = ${1:i} + 1) {",
+      "\t$0",
+      "}"
+    ]
+  },
+  "var": {
+    "prefix": "var",
+    "body": [
+      "var ${1:name} = ${0};"
+    ]
+  },
+  "console.log": {
+    "prefix": "log",
+    "body": [
+      "console.log(${0});"
+    ]
+  },
+  "include": {
+    "prefix": "include",
+    "body": [
+      "!# include \"./${1:file}.pz\""
+    ],
+    "description": "Paste another file here (its names stay global)"
+  },
+  "import": {
+    "prefix": "import",
+    "body": [
+      "!# import \"./${1:module}.pz\" in ${2:${1:module}}"
+    ],
+    "description": "Load a file as a module: name.function()"
+  },
+  "charget": {
+    "prefix": "charget",
+    "body": [
+      "!# charget \"./${1:data}.json\" in ${2:data}"
+    ],
+    "description": "Load a JSON file into a variable"
+  },
+  "Ventana de Trama": {
+    "prefix": "ventana",
+    "body": [
+      "var ${1:counter} = 0;",
+      "",
+      "function App() {",
+      "\treturn <column p-6 gap-3>",
+      "\t\t<text text-2xl>${2:Counter}: {${1:counter}}</text>",
+      "\t\t<button p-2 rounded-lg onClick={() => { ${1:counter} += 1; }}>${3:Add}</button>",
+      "\t</column>;",
+      "}",
+      "",
+      "trama.window(App, {title: \"${4:My app}\", width: ${5:800}, height: ${6:600}});"
+    ],
+    "description": "Minimal program with a Trama window"
+  },
+  "trama.each": {
+    "prefix": "each",
+    "body": [
+      "{trama.each(${1:list}, ${2:Row})}"
+    ],
+    "description": "One component per element (same as list.map)"
+  },
+  "trama.watch": {
+    "prefix": "watch",
+    "body": [
+      "trama.watch(\"${1:variable}\", ${2:onChange});"
+    ],
+    "description": "Call a function when a global variable changes"
+  },
+  "permission": {
+    "prefix": "permission",
+    "body": [
+      "!# permission ${1|state.read,state.write,state.delete,scripts.view,scripts.control,modules.use,memory.read,memory.write|} \"${2:key.*}\""
+    ],
+    "description": "Declare a daemon permission (asked through polkit when running or installing)"
+  },
+  "module": {
+    "prefix": "module",
+    "body": [
+      "!# module",
+      "!# export ${1:data}, ${2:change}",
+      "",
+      "var ${1:data} = ${3:[]};",
+      "",
+      "function ${2:change}(${4:value}) {",
+      "\t$0",
+      "}"
+    ],
+    "description": "Daemon module: others read its exported data and change it only through its functions"
+  },
+  "app": {
+    "prefix": "app",
+    "body": [
+      "!# app",
+      "!# connect \"${1:global}\" in ${1:global}",
+      "",
+      "function App() {",
+      "\treturn <column p-6><text>${2:Hello}</text></column>;",
+      "}",
+      "",
+      "trama.window(App, {title: \"${3:App}\"});"
+    ],
+    "description": "Installed app: kintsugictl install FILE.pz, then kintsugictl run NAME (it runs in your session, not in the daemon)"
+  },
+  "map en el marcado": {
+    "prefix": "map",
+    "body": [
+      "{${1:list}.map((${2:item}, ${3:i}) => <${4:Row} ${2:item}={${2:item}}/>)}"
+    ],
+    "description": "One element per item of an array"
+  },
+  "filter": {
+    "prefix": "filter",
+    "body": [
+      "${1:list}.filter(${2:x} => ${0:condition})"
+    ],
+    "description": "Elements for which the condition is true"
+  },
+  "flecha": {
+    "prefix": "arrow",
+    "body": [
+      "(${1:x}) => ${0}"
+    ],
+    "description": "Arrow function"
+  },
+  "flecha con cuerpo": {
+    "prefix": "arrowb",
+    "body": [
+      "(${1:x}) => {",
+      "\t$0",
+      "}"
+    ],
+    "description": "Arrow function with a body"
+  },
+  "onClick closure": {
+    "prefix": "onClick",
+    "body": [
+      "onClick={() => ${1:action}(${2:value})}"
+    ],
+    "description": "Click handler that remembers its values (closure)"
+  },
+  "ternario": {
+    "prefix": "tern",
+    "body": [
+      "${1:condition} ? ${2:yes} : ${3:no}"
+    ],
+    "description": "c ? a : b"
+  }
+}

@@ -1,0 +1,365 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Kintsugi",
+  "scopeName": "source.kintsugi",
+  "patterns": [
+    {
+      "include": "#statements"
+    }
+  ],
+  "repository": {
+    "statements": {
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#directive"
+        },
+        {
+          "include": "#markup"
+        },
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#function-decl"
+        },
+        {
+          "include": "#keywords"
+        },
+        {
+          "include": "#constants"
+        },
+        {
+          "include": "#plugins"
+        },
+        {
+          "include": "#methods"
+        },
+        {
+          "include": "#calls"
+        },
+        {
+          "include": "#operators"
+        },
+        {
+          "include": "#properties"
+        }
+      ]
+    },
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.block.kintsugi",
+          "begin": "/\\*",
+          "end": "\\*/"
+        },
+        {
+          "name": "comment.line.double-slash.kintsugi",
+          "match": "//.*$"
+        },
+        {
+          "name": "comment.line.number-sign.kintsugi",
+          "match": "(?<!!)#.*$"
+        }
+      ]
+    },
+    "directive": {
+      "name": "meta.preprocessor.kintsugi",
+      "begin": "^\\s*(!#)\\s*(include|import|connect|conectar|charget|define|permission|permiso|module|export|app|aplicacion|name|icon|files|dev)?\\b",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.definition.directive.kintsugi"
+        },
+        "2": {
+          "name": "keyword.control.directive.kintsugi"
+        }
+      },
+      "end": "$",
+      "patterns": [
+        {
+          "include": "#strings"
+        },
+        {
+          "match": "\\b(in)\\s+([A-Za-z_]\\w*)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.directive.kintsugi"
+            },
+            "2": {
+              "name": "entity.name.namespace.kintsugi"
+            }
+          }
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.kintsugi",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.kintsugi",
+              "match": "\\\\."
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.kintsugi",
+          "begin": "'",
+          "end": "'",
+          "patterns": [
+            {
+              "name": "constant.character.escape.kintsugi",
+              "match": "\\\\."
+            }
+          ]
+        }
+      ]
+    },
+    "numbers": {
+      "name": "constant.numeric.kintsugi",
+      "match": "\\b\\d+(\\.\\d+)?\\b"
+    },
+    "function-decl": {
+      "match": "\\b(function)\\s+([A-Za-z_$][\\w$]*)",
+      "captures": {
+        "1": {
+          "name": "storage.type.function.kintsugi"
+        },
+        "2": {
+          "name": "entity.name.function.kintsugi"
+        }
+      }
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.kintsugi",
+          "match": "\\b(if|else|while|for|in|return|break|continue|switch|case|default|try|catch|finally|throw|await)\\b"
+        },
+        {
+          "name": "storage.type.kintsugi",
+          "match": "\\b(var|let|const|function|class)\\b"
+        },
+        {
+          "name": "keyword.operator.word.kintsugi",
+          "match": "\\b(and|or|not|new)\\b"
+        },
+        {
+          "name": "variable.language.kintsugi",
+          "match": "\\b(this|super)\\b"
+        }
+      ]
+    },
+    "constants": {
+      "name": "constant.language.kintsugi",
+      "match": "\\b(true|false|null|undefined)\\b"
+    },
+    "plugins": {
+      "match": "\\b(console|trama|vm|fs|ffi|math|parallel|daemon|demonio|terminal|dbus|http)\\s*(\\.)\\s*([A-Za-z_]\\w*)",
+      "captures": {
+        "1": {
+          "name": "support.class.kintsugi"
+        },
+        "3": {
+          "name": "support.function.kintsugi"
+        }
+      }
+    },
+    "calls": {
+      "match": "\\b([A-Za-z_$][\\w$]*)\\s*(?=\\()",
+      "captures": {
+        "1": {
+          "name": "entity.name.function.call.kintsugi"
+        }
+      }
+    },
+    "properties": {
+      "match": "(?<=\\.)\\s*([A-Za-z_]\\w*)",
+      "captures": {
+        "1": {
+          "name": "variable.other.property.kintsugi"
+        }
+      }
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "storage.type.function.arrow.kintsugi",
+          "match": "=>"
+        },
+        {
+          "name": "keyword.operator.ternary.kintsugi",
+          "match": "\\?|(?<=\\s):(?=\\s)"
+        },
+        {
+          "name": "keyword.operator.logical.kintsugi",
+          "match": "&&|\\|\\||!(?!=)"
+        },
+        {
+          "name": "keyword.operator.comparison.kintsugi",
+          "match": "==|!=|<=|>="
+        },
+        {
+          "name": "keyword.operator.assignment.compound.kintsugi",
+          "match": "[+\\-*/%]="
+        },
+        {
+          "name": "keyword.operator.assignment.kintsugi",
+          "match": "="
+        },
+        {
+          "name": "keyword.operator.arithmetic.kintsugi",
+          "match": "[+\\-*/%^]"
+        }
+      ]
+    },
+    "markup": {
+      "patterns": [
+        {
+          "begin": "<!--",
+          "end": "-->",
+          "name": "comment.block.html.kintsugi"
+        },
+        {
+          "include": "#markup-close"
+        },
+        {
+          "begin": "(?<![\\w)\\]$])(<)(ui|column|row|grid|scroll|spacer|separator|text|button|input|textarea|context|rect|image|video|canvas|outlet)(?![\\w.$])",
+          "beginCaptures": {
+            "1": {
+              "name": "punctuation.definition.tag.begin.kintsugi"
+            },
+            "2": {
+              "name": "entity.name.tag.trama.kintsugi"
+            }
+          },
+          "end": "(/>)|(>)",
+          "endCaptures": {
+            "1": {
+              "name": "punctuation.definition.tag.end.kintsugi"
+            },
+            "2": {
+              "name": "punctuation.definition.tag.end.kintsugi"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#comments"
+            },
+            {
+              "include": "#markup-expression"
+            },
+            {
+              "include": "#strings"
+            },
+            {
+              "match": "\\b(on[a-z]+)(?=\\s*=)",
+              "name": "entity.other.attribute-name.event.trama"
+            },
+            {
+              "match": "(?<![\\w:.\\-])(-?[A-Za-z0-9][\\w:.\\-]*(?:\\[[^\\]\\s]*\\])?(?:/\\d+)?)(?=\\s*=|\\s|/?>)",
+              "name": "entity.other.attribute-name.kintsugi"
+            },
+            {
+              "match": "=",
+              "name": "punctuation.separator.key-value.kintsugi"
+            }
+          ]
+        },
+        {
+          "begin": "(?<![\\w)\\]$])(<)([A-Za-z$][\\w.$]*)(?![\\w.$])",
+          "beginCaptures": {
+            "1": {
+              "name": "punctuation.definition.tag.begin.kintsugi"
+            },
+            "2": {
+              "name": "support.class.component.kintsugi"
+            }
+          },
+          "end": "(/>)|(>)",
+          "endCaptures": {
+            "1": {
+              "name": "punctuation.definition.tag.end.kintsugi"
+            },
+            "2": {
+              "name": "punctuation.definition.tag.end.kintsugi"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#comments"
+            },
+            {
+              "include": "#markup-expression"
+            },
+            {
+              "include": "#strings"
+            },
+            {
+              "match": "\\b(on[a-z]+)(?=\\s*=)",
+              "name": "entity.other.attribute-name.event.trama"
+            },
+            {
+              "match": "(?<![\\w:.\\-])(-?[A-Za-z0-9][\\w:.\\-]*(?:\\[[^\\]\\s]*\\])?(?:/\\d+)?)(?=\\s*=|\\s|/?>)",
+              "name": "entity.other.attribute-name.kintsugi"
+            },
+            {
+              "match": "=",
+              "name": "punctuation.separator.key-value.kintsugi"
+            }
+          ]
+        }
+      ]
+    },
+    "markup-close": {
+      "match": "(</)([A-Za-z$][\\w.$]*)\\s*(>)",
+      "captures": {
+        "1": {
+          "name": "punctuation.definition.tag.begin.kintsugi"
+        },
+        "2": {
+          "name": "entity.name.tag.trama.kintsugi"
+        },
+        "3": {
+          "name": "punctuation.definition.tag.end.kintsugi"
+        }
+      }
+    },
+    "markup-expression": {
+      "name": "meta.embedded.expression.kintsugi",
+      "begin": "\\{",
+      "end": "\\}",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.section.embedded.begin.kintsugi"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.embedded.end.kintsugi"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#statements"
+        }
+      ]
+    },
+    "methods": {
+      "match": "(?<=\\.)\\s*(map|filter|forEach|find|findIndex|some|every|reduce|push|pop|shift|unshift|join|concat|reverse|sort|includes|indexOf|slice|split|trim|toUpperCase|toLowerCase|startsWith|endsWith|replace|replaceAll|repeat|padStart|padEnd|flat|keys|values|toFixed|length)\\b",
+      "captures": {
+        "1": {
+          "name": "support.function.method.kintsugi"
+        }
+      }
+    }
+  }
+}

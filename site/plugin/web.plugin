@@ -1,0 +1,3 @@
+# El módulo `web` (site/src/web.js): solo existe en el navegador. kintsugi-web.js
+# añade esta carpeta a KINTSUGI_PLUGIN_PATH al compilar.
+module web

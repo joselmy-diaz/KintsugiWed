@@ -1,0 +1,14 @@
+!# import "trama"
+// Comentarios dentro de las etiquetas y del marcado: no dejan nada.
+
+function App() {
+    return <ui>
+        {/* one */}
+        <row p-4 /* two */ gap-2>
+            <text>a // not a comment</text>
+            {/* <text>gone</text> */}
+        </row>
+    </ui>;
+}
+console.log(trama.markup(App));
+console.log(trama.check(App));

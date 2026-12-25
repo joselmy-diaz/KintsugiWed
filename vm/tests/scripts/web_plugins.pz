@@ -1,0 +1,20 @@
+// Lo que la VM web hace por su cuenta y tiene que salir igual que en C.
+!# import "parallel"
+!# import "vm"
+console.table([{name: "Ana", age: 30}, {name: "Íñigo", age: 4.5}]);
+console.table([["a", "b"], [1, true], ["x"]]);
+console.write("one", 2);
+console.write("\n");
+console.log(to_json({b: [1, 2.5, "a\"\n"], a: true, f: x => x}), to_json(1 / 3), to_json("ñ"));
+var back = from_json("{\"z\": [1, null, {\"k\": 2}], \"a\": \"\\u00f1\"}");
+console.log(back.a, back.z.length, back.z[2].k, from_json("{bad") == null, back.keys());
+var k = 3;
+var closure = (function() { let own = k; return () => own; })();
+console.log(closure.keys(), closure.values().length, closure["__env"] == null);
+for (key in {b: 1, a: 2}) { console.log(key); }
+console.log(wait_for(wait(0.01)) == 0.01, wait_for(wait(5), 0.01) == null);
+console.log("abc".padEnd(7, "12"), "ñ".padStart(3, "é"), "x".padStart(3, "").length);
+var data = [1, 2];   // congelado dentro del trabajo: solo se lee
+var got = await parallel.run((n) => { return data.length + n; }, [10]);
+console.log(got, data.length);
+console.log(vm.functions("parallel").length, vm.functions("nothing") == null);

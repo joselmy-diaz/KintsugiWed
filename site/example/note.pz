@@ -1,0 +1,14 @@
+!# import "trama"
+!# import "http"
+
+// /notes/3: lo que va en :id llega en args().
+var answer = await http.get("/api/notes/" + args()[0]);
+var note = answer.ok ? from_json(answer.body) : null;
+
+function App() {
+    return <ui p-8 gap-4 bg-canvas>
+        <text as="h1" text-[26]>{note != null ? note.text : "There is no such note"}</text>
+        <button w-auto href="/notes">All the notes</button>
+    </ui>;
+}
+trama.window(App, {title: "Note"});

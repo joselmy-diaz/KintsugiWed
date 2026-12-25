@@ -1,0 +1,21 @@
+# Servicio de dinit para kintsugi-gateway: deja que páginas con la VM web
+# usen el demonio (daemon.connect) con tokens remotos. No viene activado.
+#
+# 1. Certificado y clave en /etc/kintsugi/gateway/ (cert.pem, key.pem),
+#    legibles por el usuario @KINTSUGI_GATEWAY_USER@.
+# 2. El demonio acepta conexiones remotas solo de ese usuario: añadir
+#    --gateway-user @KINTSUGI_GATEWAY_USER@ a la orden del servicio kintsugi.
+# 3. sudo dinitctl enable kintsugi-gateway
+#    kintsugictl remote add phone --allow "state.read home.*"
+#
+# Cómo funciona: README.md
+
+type                   = process
+command                = @CMAKE_INSTALL_PREFIX@/bin/kintsugi-gateway --listen 0.0.0.0:7443 --cert /etc/kintsugi/gateway/cert.pem --key /etc/kintsugi/gateway/key.pem
+run-as                 = @KINTSUGI_GATEWAY_USER@
+depends-on             = kintsugi
+restart                = on-failure
+restart-delay          = 2
+stop-timeout           = 10
+log-type               = buffer
+log-buffer-size        = 65536

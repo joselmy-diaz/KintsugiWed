@@ -1,0 +1,18 @@
+<ui>
+  <row gap="8" valign="center" md:direction="column" 2xl:padding="32">
+    <button padding="8" radius="9999" size="14" background="primary">
+      uno
+    </button>
+    <button padding="8" radius="9999" size="14" background="surface">
+      dos
+    </button>
+    <rect width="120" height="8" color="warning/50" radius="4"/>
+  </row>
+</ui>
+
+<ui>
+  <column padding="3" background="#102030"/>
+</ui>
+
+false
+true

@@ -1,0 +1,53 @@
+<ui>
+  <column padding="16" gap="8">
+    <text size="20">
+      One
+    </text>
+    <text>
+      a
+    </text>
+    <text>
+      b
+    </text>
+  </column>
+  <column padding="16" gap="8">
+    <text size="20">
+      Two
+    </text>
+  </column>
+  <text>
+    Hello Ana, 2 times
+  </text>
+  <row padding="8" gap="8">
+    <text>
+      loose Ana!
+    </text>
+  </row>
+  <row padding-left="8" padding-right="8" padding="16"/>
+  <button padding="24" background="danger" radius="8">
+    Go
+  </button>
+  <input bind="name" max-width="448"/>
+  <row layout="true" position="absolute" top="16" left="-8" z="10" enter="pop" exit="fade">
+    <text width="160" align="center" bold="true">
+      x
+    </text>
+  </row>
+</ui>
+
+true
+children.pz: 'type' must be text, password, email, url, tel, number, integer, date, time, color, checkbox or range (line 2)
+children.pz: 'min' cannot be greater than 'max' (line 2)
+invalid Trama document: children.pz:36: focus: needs an onClick on <row> (without it, it never has the focus): 'focus:background'
+children.pz:37: the ring is the one of the focus: focus:ring-2, focus:ring-accent: 'ring-2': row
+children.pz:38: invalid z (0 to 1000): 'z-5000': row
+children.pz:39: unknown exit (fade, zoom, pop, slide-up/down/left/right, none): 'exit-expand': row
+children.pz:40: only start, center, end and between are supported: 'justify-around': row
+children.pz:41: unknown prefix (sm, md, lg, xl, 2xl, hover, active, focus, disabled, dragging, drop): 'wide:p-4': row
+children.pz:42: disabled: only applies to <input>, <textarea> and <button>: 'disabled:bg-primary': row
+children.pz: 'cursor' must be default, pointer, text, move, wait or not-allowed (line 2)
+children.pz: invalid value for 'anchor': 'middle' (line 2)
+children.pz:45: unknown font (bold, semibold, normal, mono or sans): 'font-serif': text
+children.pz:46: goes on the <text>, with w-full; to place it from its container, items-center: 'text-center': row
+children.pz:47: invalid size limit (a number, sm to 7xl or none): 'max-w-huge': row
+children.pz:48: unknown ease (linear, in, out, in-out, emphasized, spring, snappy, bouncy): 'ease-jump': button

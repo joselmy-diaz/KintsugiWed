@@ -1,0 +1,9 @@
+<ui>
+  <row padding="16" gap="8">
+    <text>
+      a // not a comment
+    </text>
+  </row>
+</ui>
+
+true
