@@ -17,13 +17,10 @@ await vm.run();     // termina cuando se cierra la ventana (exit() o trama.windo
 Para probar un `.pz`:
 
 ```sh
-kintsugictl -i app.pz                     # app.pz.kbc
-node trama/bin/serve.js                   # http://127.0.0.1:8090 (--root, --port)
-# y abrir http://127.0.0.1:8090/trama/index.html?kbc=/ruta/app.pz.kbc
-# más corto: kintsugi-web app.pz (compila y da http://127.0.0.1:8090/app)
+kintsugi-web app.pz --open                # lo compila y abre http://127.0.0.1:8090/app
 ```
 
-`index.html` acepta `?theme=nord` y `?arg=...` (para `args()`).
+La dirección acepta `?theme=nord` y `?arg=...` (para `args()`).
 
 ## Lo que da el anfitrión (`host`)
 
@@ -43,8 +40,8 @@ Sin DOM (Node) la ventana se construye igual y se cierra tras
 
 | Función | En la web |
 |---|---|
-| `element`, `each`, `watch`, `markup`, `check`, `validate`, `measure`, `mouse`, `copy`, `replay`, `match` |
-| `route`, `go`, `back`, `forward` | Igual que en C, con la dirección del navegador: `index.html?kbc=app.pz.kbc#/notes/3`. Recargar conserva la ruta, no las variables del programa. `back` y `forward` cambian la ruta un momento después | Igual que en C |
+| `element`, `each`, `watch`, `markup`, `check`, `validate`, `measure`, `mouse`, `copy`, `replay`, `match` | Igual que en C |
+| `route`, `go`, `back`, `forward` | Igual que en C, con la dirección del navegador: `/app#/notes/3`. Recargar conserva la ruta, no las variables del programa. `back` y `forward` cambian la ruta un momento después |
 | `window(App, opciones)` | Monta `App` en `host.mount`. `title`, `width`, `height`, `theme`, `onframe`, `max_fps`, `frames`. Devuelve una espera que termina al cerrar |
 | `screen(App, opciones)` | Igual, a pantalla completa |
 | `parse`, `load`, `components` | Todavía no: dan `{error: "the .trama parser is not available in the web version yet"}` |

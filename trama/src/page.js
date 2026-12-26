@@ -1,5 +1,4 @@
-// Una página con un programa: carga su .kbc y lo ejecuta en el <body>. La usan
-// index.html (todo en la dirección) y kintsugi-web (direcciones cortas).
+// Una página con un programa: carga su .kbc y lo ejecuta en el <body>. La usa kintsugi-web.
 
 import { VM } from "../../vm/src/vm.js";
 import { KbcError } from "../../vm/src/kbc.js";
@@ -19,7 +18,7 @@ const CSS = "position:fixed;left:8px;bottom:8px;max-width:60vw;max-height:30vh;o
     "border-radius:6px;background:rgba(0,0,0,.6);color:#eee;font:12px/1.4 ui-monospace,monospace;white-space:pre-wrap;z-index:100;display:none";
 
 /** Escribe en la caja de abajo a la izquierda (la salida del programa y los errores). */
-export function show(text) {
+function show(text) {
     let output = document.getElementById("kintsugi-output");
     if (!output) {
         output = document.createElement("pre");
