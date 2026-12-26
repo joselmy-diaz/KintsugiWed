@@ -392,10 +392,6 @@ export function createDaemonPlugin(options = {}) {
             // Lo que en C solo tiene un script local o instalado.
             fns.namespace = () => null;   // una conexión remota no tiene espacio propio
             fns.scripts = () => { error("scripts", "not available to remote connections"); return null; };
-            // Alias en español, como en C.
-            Object.assign(fns, { conectar: fns.connect, leer: fns.read, escribir: fns.write, borrar: fns.delete,
-                                 esperar: fns.wait, scripts: fns.scripts, espacio: fns.namespace,
-                                 conectado: fns.connected, modulos: fns.modules, modulo_existe: fns.module_exists });
             return fns;
         },
     };

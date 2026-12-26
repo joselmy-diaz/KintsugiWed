@@ -70,7 +70,7 @@
     },
     "directive": {
       "name": "meta.preprocessor.kintsugi",
-      "begin": "^\\s*(!#)\\s*(include|import|connect|conectar|charget|define|permission|permiso|module|export|app|aplicacion|name|icon|files|dev)?\\b",
+      "begin": "^\\s*(!#)\\s*(include|import|connect|charget|define|permission|module|export|app|name|icon|files|dev)?\\b",
       "beginCaptures": {
         "1": {
           "name": "punctuation.definition.directive.kintsugi"
@@ -163,7 +163,7 @@
       "match": "\\b(true|false|null|undefined)\\b"
     },
     "plugins": {
-      "match": "\\b(console|trama|vm|fs|ffi|math|parallel|daemon|demonio|terminal|dbus|http)\\s*(\\.)\\s*([A-Za-z_]\\w*)",
+      "match": "\\b(console|trama|vm|fs|ffi|math|parallel|daemon|terminal|dbus|http)\\s*(\\.)\\s*([A-Za-z_]\\w*)",
       "captures": {
         "1": {
           "name": "support.class.kintsugi"

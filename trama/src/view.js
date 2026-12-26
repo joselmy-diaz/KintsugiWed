@@ -250,7 +250,6 @@ export class View {
     eventValue(name, node, extra = null) {
         const event = new KDict("tree");
         event.put("event", name);
-        event.put("evento", name);   // el nombre de antes
         for (const [key, value] of Object.entries(extra || {})) event.put(key, value);
         const id = node ? getAttribute(node, "id") : null;
         if (id !== null) event.put("id", id);
@@ -364,7 +363,6 @@ export class View {
         if (isCallable(source)) {
             const event = new KDict("tree");
             event.put("event", "menu");
-            event.put("evento", "menu");
             const id = node ? getAttribute(node, "id") : null;
             if (id !== null) event.put("id", id);
             list = this.vm.call(source, [event]);
@@ -403,7 +401,6 @@ export class View {
         if (!isCallable(onselect)) return;
         const event = new KDict("tree");
         event.put("event", "onselect");
-        event.put("evento", "onselect");
         if (menu.id !== null) event.put("id", menu.id);
         event.put("label", entry.get("label"));
         this.call(onselect, event);

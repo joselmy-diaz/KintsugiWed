@@ -140,11 +140,4 @@ const fns = {
     },
 };
 
-// Alias en español, como KFN_ALIAS.
-Object.assign(fns, {
-    espera: fns.wait, salir: fns.exit, tipo: fns.type, verificar: fns.check,
-    resultado: fns.result, terminar: fns.cancel, abrir_archivo: fns.open_file,
-    esperar_watcher: fns.wait_for,
-});
-
 export default { name: "main", global: true, functions: fns };
