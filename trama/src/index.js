@@ -270,7 +270,7 @@ const functions = (vm) => ({
     each: (ctx, args) => {
         const list = arg(args, 0), component = arg(args, 1);
         if (!Array.isArray(list) || !isCallable(component)) {
-            vm.log("ERROR", "trama.each: uso: trama.each(lista, componente)");
+            vm.log("ERROR", "trama.each: usage: trama.each(list, component)");
             return null;
         }
         const out = [];
@@ -283,7 +283,7 @@ const functions = (vm) => ({
     watch: (ctx, args) => {
         const name = arg(args, 0), fn = arg(args, 1);
         if (typeof name !== "string" || !isCallable(fn)) {
-            vm.log("ERROR", "trama.watch: uso: trama.watch(\"variable\", funcion)");
+            vm.log("ERROR", "trama.watch: usage: trama.watch(\"variable\", function)");
             return false;
         }
         return addWatch(vm, name, fn);
