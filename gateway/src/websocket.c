@@ -101,17 +101,12 @@ bool ws_aceptar(const char* clave, char* out, size_t size) {
     return true;
 }
 
-int ws_trama_leer(const uint8_t* d, size_t len, bool del_cliente, WsTrama* out) {
-    return ws_trama_leer_max(d, len, del_cliente, WS_MENSAJE_MAX, out);
-}
-
-int ws_trama_leer_max(const uint8_t* d, size_t len, bool del_cliente, uint64_t max, WsTrama* out) {
+int ws_trama_leer(const uint8_t* d, size_t len, WsTrama* out) {
     memset(out, 0, sizeof *out);
     if (len < 2) return 0;
     if (d[0] & 0x70) return -1002;   // RSV sin extensiones
     out->fin = (d[0] & 0x80) != 0;
     out->opcode = d[0] & 0x0F;
-    out->enmascarada = (d[1] & 0x80) != 0;
     uint64_t largo = d[1] & 0x7F;
     size_t pos = 2;
     switch (out->opcode) {
@@ -122,7 +117,7 @@ int ws_trama_leer_max(const uint8_t* d, size_t len, bool del_cliente, uint64_t m
             break;
         default: return -1002;
     }
-    if (del_cliente && !out->enmascarada) return -1002;
+    if (!(d[1] & 0x80)) return -1002;   // sin máscara
     if (largo == 126) {
         if (len < pos + 2) return 0;
         largo = ((uint64_t)d[2] << 8) | d[3];
@@ -136,67 +131,14 @@ int ws_trama_leer_max(const uint8_t* d, size_t len, bool del_cliente, uint64_t m
         if (largo >> 63) return -1002;
         if (largo < 65536) return -1002;
     }
-    if (largo > max) return -1009;
-    if (out->enmascarada) {
-        if (len < pos + 4) return 0;
-        memcpy(out->mascara, d + pos, 4);
-        pos += 4;
-    }
+    if (largo > WS_MENSAJE_MAX) return -1009;
+    if (len < pos + 4) return 0;
+    memcpy(out->mascara, d + pos, 4);
+    pos += 4;
     out->cabecera = pos;
     out->largo = largo;
     if (len - pos < largo) return 0;
     return 1;
-}
-
-long ws_respuesta_leer(const char* datos, size_t len, const char* clave, int* estado) {
-    *estado = 0;
-    size_t mirar = len < WS_CABECERA_MAX ? len : WS_CABECERA_MAX;
-    const char* fin = NULL;
-    for (size_t i = 0; i + 3 < mirar; i++)
-        if (datos[i] == '\r' && datos[i + 1] == '\n' && datos[i + 2] == '\r' && datos[i + 3] == '\n') {
-            fin = datos + i;
-            break;
-        }
-    if (!fin) return len >= WS_CABECERA_MAX ? -1 : 0;
-    for (const char* p = datos; p < fin; p++)
-        if (*p == '\0') return -1;
-
-    // Primera línea: HTTP/1.1 101 Switching Protocols
-    const char* linea_fin = memchr(datos, '\r', (size_t)(fin - datos) + 1);
-    if (!linea_fin || linea_fin - datos < 12 || strncmp(datos, "HTTP/1.1 ", 9) != 0) return -1;
-    for (int i = 9; i < 12; i++) {
-        if (datos[i] < '0' || datos[i] > '9') return -1;
-        *estado = *estado * 10 + (datos[i] - '0');
-    }
-    if (*estado != 101) return -1;
-
-    bool upgrade = false, conexion = false, aceptada = false;
-    char esperada[32];
-    if (!ws_aceptar(clave, esperada, sizeof esperada)) return -1;
-    char texto[256];
-    for (const char* p = linea_fin + 2; p < fin;) {
-        const char* e = memchr(p, '\r', (size_t)(fin - p) + 1);
-        if (!e || e[1] != '\n') return -1;
-        const char* dos = memchr(p, ':', (size_t)(e - p));
-        if (!dos || dos == p) return -1;
-        size_t n = (size_t)(dos - p);
-        if (n == 7 && !strncasecmp(p, "Upgrade", n)) {
-            valor(dos + 1, e, texto, sizeof texto);
-            upgrade = lista_tiene(texto, "websocket");
-        } else if (n == 10 && !strncasecmp(p, "Connection", n)) {
-            valor(dos + 1, e, texto, sizeof texto);
-            conexion = lista_tiene(texto, "upgrade");
-        } else if (n == 20 && !strncasecmp(p, "Sec-WebSocket-Accept", n)) {
-            valor(dos + 1, e, texto, sizeof texto);
-            aceptada = strcmp(texto, esperada) == 0;
-        } else if ((n == 24 && !strncasecmp(p, "Sec-WebSocket-Extensions", n)) ||
-                   (n == 22 && !strncasecmp(p, "Sec-WebSocket-Protocol", n))) {
-            return -1;   // no se pidieron: el servidor no puede elegirlas
-        }
-        p = e + 2;
-    }
-    if (!upgrade || !conexion || !aceptada) return -1;
-    return (long)(fin - datos) + 4;
 }
 
 void ws_desenmascarar(uint8_t* datos, size_t len, const uint8_t mascara[4]) {

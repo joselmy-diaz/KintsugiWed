@@ -93,10 +93,9 @@ permissions}`) y `daemon.close()` (vuelve al demonio local).
 
 - `src/websocket.c`: lo de RFC 6455 sin sockets (cabecera HTTP, tramas,
   UTF-8), del lado del servidor. Lo prueba `GatewayFuzz` (`tests/fuzz/`), que
-  solo está con `-DKINTSUGI_GATEWAY_FUZZ=ON` y Clang. El del cliente es el de Kintsugi.
+  solo está con `-DKINTSUGI_GATEWAY_FUZZ=ON` y Clang. El cliente en C (plugin `daemon` y
+  `kintsugictl remote check`) es de Kintsugi: `kit/vm/src/remoto/`.
 - `src/main.c`: opciones, TLS (OpenSSL), un hilo por conexión, límites.
-- `src/remoto.c`: copia del cliente en C. El que se usa (plugin `daemon` y
-  `kintsugictl remote check`) es el de Kintsugi, `kit/vm/src/remoto/`.
 - En el demonio (Kintsugi): `kit/vm/src/demonio/protocolo.c` (orden `remote` y lo que
   puede una conexión remota) y `token.c` (tokens remotos).
 

@@ -371,7 +371,7 @@ static bool tramas(Conexion* c) {
     bool seguir = true;
     while (seguir) {
         WsTrama t;
-        int r = ws_trama_leer(c->entrada + pos, c->entrada_len - pos, true, &t);
+        int r = ws_trama_leer(c->entrada + pos, c->entrada_len - pos, &t);
         if (r == 0) break;
         if (r < 0) {
             enviar_cierre(&c->canal, -r, r == -1009 ? "message too big" : "protocol error");

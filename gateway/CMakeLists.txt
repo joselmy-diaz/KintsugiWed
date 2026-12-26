@@ -1,29 +1,11 @@
-# kintsugi-gateway: pasarela WebSocket entre páginas con la VM web y el demonio
+# kintsugi-gateway: pasarela WebSocket entre programas de otras máquinas y el demonio
 # (README.md). Solo necesita OpenSSL.
 find_package(OpenSSL REQUIRED)
 find_package(Threads REQUIRED)
 
-# La parte pura de WebSocket va aparte: la usa también su fuzzer.
-add_library(kintsugi_gateway_ws STATIC src/websocket.c)
-target_include_directories(kintsugi_gateway_ws PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(kintsugi_gateway_ws PUBLIC OpenSSL::Crypto)
-# Va también dentro del plugin daemon (un .so).
-set_target_properties(kintsugi_gateway_ws PROPERTIES POSITION_INDEPENDENT_CODE ON)
-
-# El cliente (src/remoto.c): usar el demonio de otra máquina desde C. Lo
-# usan el plugin daemon (daemon.connect, KINTSUGI_REMOTE) y kintsugictl remote check.
-add_library(kintsugi_remoto STATIC src/remoto.c)
-target_include_directories(kintsugi_remoto PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(kintsugi_remoto PUBLIC kintsugi_gateway_ws OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
-set_target_properties(kintsugi_remoto PROPERTIES POSITION_INDEPENDENT_CODE ON)
-
-add_executable(kintsugi-gateway src/main.c)
-target_link_libraries(kintsugi-gateway PRIVATE kintsugi_gateway_ws OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
-foreach(t kintsugi_gateway_ws kintsugi_remoto kintsugi-gateway)
-    if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
-        target_compile_options(${t} PRIVATE -Wall -Wextra)
-    endif()
-endforeach()
+add_executable(kintsugi-gateway src/main.c src/websocket.c)
+target_link_libraries(kintsugi-gateway PRIVATE OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
+target_compile_options(kintsugi-gateway PRIVATE -Wall -Wextra)
 install(TARGETS kintsugi-gateway RUNTIME DESTINATION bin)
 
 # Servicio (no se activa al instalar: ver kintsugi-gateway.dinit.in).

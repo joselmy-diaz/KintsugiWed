@@ -23,7 +23,7 @@ static void tramas(const uint8_t* d, size_t n) {
     size_t pos = 0, len = 0;
     for (;;) {
         WsTrama t;
-        if (ws_trama_leer(copia + pos, n - pos, true, &t) != 1) break;
+        if (ws_trama_leer(copia + pos, n - pos, &t) != 1) break;
         uint8_t* datos = copia + pos + t.cabecera;
         ws_desenmascarar(datos, (size_t)t.largo, t.mascara);
         pos += t.cabecera + (size_t)t.largo;

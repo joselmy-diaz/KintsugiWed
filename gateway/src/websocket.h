@@ -45,33 +45,21 @@ typedef struct {
     size_t   cabecera;    // bytes de la cabecera de la trama
     uint64_t largo;       // bytes de datos
     uint8_t  mascara[4];
-    bool     enmascarada;
 } WsTrama;
 
 /**
  * Lee la cabecera de una trama. Devuelve 1 si está entera (y los datos
  * caben: cabecera + largo <= len), 0 si faltan bytes, o un código de cierre
  * negativo si no vale: -1002 (protocolo), -1009 (muy grande).
- * del_cliente: las del navegador vienen enmascaradas (si no, -1002).
+ * Las de un cliente vienen siempre enmascaradas (si no, -1002).
  */
-int ws_trama_leer(const uint8_t* datos, size_t len, bool del_cliente, WsTrama* out);
-/** Como ws_trama_leer, con otro tope de datos (el cliente recibe hasta 2 MiB). */
-int ws_trama_leer_max(const uint8_t* datos, size_t len, bool del_cliente, uint64_t max, WsTrama* out);
+int ws_trama_leer(const uint8_t* datos, size_t len, WsTrama* out);
 
 /** Quita la máscara de los datos de una trama (en su sitio). */
 void ws_desenmascarar(uint8_t* datos, size_t len, const uint8_t mascara[4]);
 
 /** Cabecera de una trama del servidor (sin máscara). Devuelve sus bytes (2..10). */
 size_t ws_trama_cabecera(uint8_t out[10], int opcode, size_t largo);
-
-/**
- * Lo que responde el servidor a la petición de un cliente (kintsugi-remote):
- * "HTTP/1.1 101", Upgrade: websocket, Connection: upgrade y
- * Sec-WebSocket-Accept de `clave`. Devuelve el largo de la cabecera si está
- * entera y vale, 0 si faltan bytes y -1 si no vale. En `estado` deja el
- * código HTTP (0 si no se pudo leer), para decir por qué no.
- */
-long ws_respuesta_leer(const char* datos, size_t len, const char* clave, int* estado);
 
 /** ¿Es UTF-8 válido? (los mensajes de texto tienen que serlo: si no, 1007). */
 bool ws_utf8_valido(const uint8_t* s, size_t len);
