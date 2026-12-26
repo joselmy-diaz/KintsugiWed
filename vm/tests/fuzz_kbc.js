@@ -70,6 +70,15 @@ while (Date.now() < end) {
         log: (level, text) => { if (text.includes("internal error")) internal = text; },
         plugins: { main: { name: "main", global: true, functions: {} } },
     });
+    // maxSteps no cuenta lo que se ejecuta dentro de un map (que puede llamarse a
+    // sí mismo): también tiene su tope.
+    const execute = vm.execute;
+    let calls = 0;
+    vm.execute = function (baseDepth, budget) {
+        if (budget !== Infinity) return execute.call(this, baseDepth, budget);
+        if (++calls > 5000) throw new RangeError("too many calls from native code");
+        return execute.call(this, baseDepth, 200_000);
+    };
     try {
         vm.load(input);
     } catch (e) {
