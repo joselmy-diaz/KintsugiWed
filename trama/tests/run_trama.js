@@ -139,7 +139,7 @@ function App() {
     </column>;
 }
 trama.watch("clics", cambio);
-console.log("ventana:", trama.window(App, {title: "Eventos"}));
+console.log("ventana:", trama.window(App, {title: "Eventos", titulo: "x"}));
 console.log("final", clics, nombre, edad + 1);
 `;
 
@@ -182,6 +182,7 @@ async function eventsTest() {
     view.close();
     const { out, ok, errors } = await running;
     check(ok, "the program ends well: " + errors);
+    check(errors.includes('unknown option "titulo"') && !errors.includes('"title"'), "an unknown option is reported: " + errors);
     problems.push(...compare(clean(out), ["cambio 0 -> 1", "cambio 1 -> 11", "ventana: true", "final 11 Luis 42"]));
     return problems;
 }

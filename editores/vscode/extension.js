@@ -6,8 +6,6 @@ const { activateDaemon } = require('./daemon');
 // --- Datos del lenguaje ------------------------------------------------------
 
 // Plugin daemon (estado global; cada clave necesita su !# permission).
-// Los nombres en español (demonio.leer, !# permiso estado.leer...) siguen
-// valiendo como alias, pero no se sugieren.
 const DAEMON = {
     read: ['key', 'Value of a global state key (null if it does not exist). Needs !# permission state.read'],
     write: ['key, value', 'Stores a value in the global state. Needs !# permission state.write (except in its own namespace)'],
@@ -623,7 +621,7 @@ const kintsugiProvider = {
         if (/\bdbus\.\w*$/.test(line)) return functionItems(DBUS, 'dbus');
         if (/\bterminal\.\w*$/.test(line)) return functionItems(TERMINAL, 'terminal');
         if (/\b(?:daemon|demonio)\.\w*$/.test(line)) return functionItems(DAEMON, 'daemon');
-        if (/^\s*!#\s*(?:permission|permiso)\s+[\w.]*$/.test(line)) {
+        if (/^\s*!#\s*permission\s+[\w.]*$/.test(line)) {
             return PERMISSIONS.map(p => item(p, KIND.EnumMember, 'daemon permission'));
         }
         if (/^\s*!#\s*import\s+["'][\w/]*$/.test(line)) {

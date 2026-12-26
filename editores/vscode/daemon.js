@@ -110,7 +110,7 @@ class DaemonClient {
 function moduleBindings(document) {
     const found = new Map();
     const scan = (text, dir, fromProject) => {
-        const re = /^\s*!#\s*(connect|conectar|import)\s+"([^"]+)"\s+in\s+([A-Za-z_]\w*)/gm;
+        const re = /^\s*!#\s*(connect|import)\s+"([^"]+)"\s+in\s+([A-Za-z_]\w*)/gm;
         let m;
         while ((m = re.exec(text))) {
             const kind = m[1] === 'import' ? 'import' : 'connect';
@@ -124,11 +124,9 @@ function moduleBindings(document) {
     scan(document.getText(), docDir, null);
     const home = process.env.HOME || '/';
     for (let dir = docDir; ; dir = path.dirname(dir)) {
-        for (const p of ['project.pz', 'proyecto.pz']) {
-            const f = path.join(dir, p);
-            if (f !== document.uri.fsPath && fs.existsSync(f)) {
-                try { scan(fs.readFileSync(f, 'utf8'), dir, f); } catch { /* sin leer: se ignora */ }
-            }
+        const f = path.join(dir, 'project.pz');
+        if (f !== document.uri.fsPath && fs.existsSync(f)) {
+            try { scan(fs.readFileSync(f, 'utf8'), dir, f); } catch { /* sin leer: se ignora */ }
         }
         if (fs.existsSync(path.join(dir, '.git')) || dir === home || dir === path.dirname(dir)) break;
     }

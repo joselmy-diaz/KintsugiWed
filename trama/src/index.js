@@ -35,11 +35,12 @@ import { mountDom } from "./dom.js";
 
 const arg = (args, i) => (i < args.length ? args[i] : null);
 
-function option(options, name, alias) {
-    if (!(options instanceof KDict)) return null;
-    const v = options.get(name);
-    return v === null && alias ? options.get(alias) : v;
-}
+const option = (options, name) => (options instanceof KDict ? options.get(name) : null);
+
+// Las de trama.window, aunque aquí algunas no hagan nada: la misma lista que
+// Trama/bindings/kintsugi/src/trama_plugin.c.
+const WINDOW_OPTIONS = ["title", "width", "height", "x", "y", "theme", "frames", "capture", "max_fps", "fps", "vsync",
+                        "driver", "values", "onframe", "route", "onroute", "class", "widget", "transparent", "menu"];
 
 const NO_PARSER = "the .trama parser is not available in the web version yet";
 
@@ -103,24 +104,31 @@ export function openView(vm, args, screen, name, layer = null) {
     const options = arg(args, 1);
     const fail = (message) => { vm.log("ERROR", `${name}: ${message}`); return false; };
 
+    // Una opción que no existe se dice (la ventana se abre sin ella). Las de un juego son de karakuri/.
+    if (options instanceof KDict && !layer) {
+        for (const key of options.keys()) {
+            if (!WINDOW_OPTIONS.includes(key)) vm.log("ERROR", `${name}: unknown option "${key}"`);
+        }
+    }
+
     let theme, themeFile = null;
     try {
-        theme = loadTheme(vm, option(options, "theme", "tema"));
+        theme = loadTheme(vm, option(options, "theme"));
         if (theme instanceof Promise) { themeFile = theme; theme = new Theme(); }   // mientras llega
     } catch (e) {
         return fail(e.message);
     }
     if (typeof view === "string") return fail(`${view}: ${NO_PARSER}`);
-    const menu = option(options, "menu", null);
+    const menu = option(options, "menu");
     if (menu !== null && !Array.isArray(menu) && !isCallable(menu)) {
         return fail("menu must be a list of options or a function that returns one");
     }
 
-    const onroute = option(options, "onroute", null);
+    const onroute = option(options, "onroute");
     if (onroute !== null && !isCallable(onroute)) return fail("onroute must be a function");
     const routes = routesOf(vm);
     try {
-        routes.open(option(options, "route", null));
+        routes.open(option(options, "route"));
     } catch (e) {
         return fail(`route: ${e.message}`);
     }
@@ -128,16 +136,16 @@ export function openView(vm, args, screen, name, layer = null) {
     const host = vm.host;
     const container = host.mount !== undefined ? host.mount
         : globalThis.document ? globalThis.document.body : null;
-    let frames = Number(option(options, "frames", null)) || 0;
+    let frames = Number(option(options, "frames")) || 0;
     if (!frames) frames = Number(envValue(vm, "TRAMA_FRAMES")) || 0;
     // Sin página ni quien la mire, no hay nada que esperar: un frame.
     if (!container && !host.onView && !frames) frames = 1;
 
-    const width = Number(option(options, "width", "ancho")) || 0;
-    const height = Number(option(options, "height", "alto")) || 0;
-    const onframe = option(options, "onframe", null);
-    const maxFps = Number(option(options, "max_fps", null)) || 0;
-    const title = option(options, "title", "titulo");
+    const width = Number(option(options, "width")) || 0;
+    const height = Number(option(options, "height")) || 0;
+    const onframe = option(options, "onframe");
+    const maxFps = Number(option(options, "max_fps")) || 0;
+    const title = option(options, "title");
     if (typeof title === "string" && globalThis.document && container) globalThis.document.title = title;
 
     let dom = null;
@@ -161,7 +169,7 @@ export function openView(vm, args, screen, name, layer = null) {
 
     const stopRoutes = routes.listen(() => tramaView.refresh());
     // Sin tema propio, sigue al de la página (claro y oscuro).
-    const follows = option(options, "theme", "tema") === null && host.watchTheme;
+    const follows = option(options, "theme") === null && host.watchTheme;
     const stopTheme = follows ? host.watchTheme((spec) => {
         try { tramaView.setTheme(loadTheme(vm, spec)); dom?.recolor(); } catch (e) { vm.log("ERROR", `${name}: ${e.message}`); }
     }) : null;
@@ -289,10 +297,10 @@ const functions = (vm) => ({
             vm.log("ERROR", "trama.measure: the first argument must be a text");
             return null;
         }
-        const size = Math.trunc(Number(option(options, "size", null) ?? 16));
+        const size = Math.trunc(Number(option(options, "size") ?? 16));
         const view = [...(openViews.get(vm.life) || [])].find((v) => v.measure);
         if (!view || !(size >= 1 && size <= 1000)) return null;
-        const { width, height } = view.measure(text, size, option(options, "font", null) === "mono");
+        const { width, height } = view.measure(text, size, option(options, "font") === "mono");
         return KDict.from([["width", width], ["height", height]]);
     },
     // Dónde está el ratón en la ventana abierta; null si no hay.
