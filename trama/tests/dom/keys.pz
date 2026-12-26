@@ -1,0 +1,16 @@
+!# import "trama"
+// Teclas de una terminal (onkey) en una página con muchos elementos (run_dom.js).
+var presses = 0;
+var rows = [];
+for (var i = 0; i < 300; i = i + 1) { rows.push("row " + i); }
+function key(e) { presses = presses + 1; }
+function Row(text, i) { return <row><text>{text}</text></row>; }
+function App() {
+    return <ui>
+        <column onkey={key}>
+            <text id="presses">{presses}</text>
+            {trama.each(rows, Row)}
+        </column>
+    </ui>;
+}
+await trama.window(App, {title: "keys"});

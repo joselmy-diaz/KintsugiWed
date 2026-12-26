@@ -37,6 +37,13 @@ export default {
             const x = num(args, 0), lo = num(args, 1), hi = num(args, 2);
             return x < lo ? lo : x > hi ? hi : x;
         },
+        // Enteros de 32 bits con signo.
+        bit_and: (ctx, args) => num(args, 0) & num(args, 1),
+        bit_or: (ctx, args) => num(args, 0) | num(args, 1),
+        bit_xor: (ctx, args) => num(args, 0) ^ num(args, 1),
+        bit_not: (ctx, args) => ~num(args, 0),
+        shift_left: (ctx, args) => num(args, 0) << num(args, 1),
+        shift_right: (ctx, args) => num(args, 0) >> num(args, 1),
         pi: () => Math.PI,
         random: () => Math.random(),
     },

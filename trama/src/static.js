@@ -1,5 +1,5 @@
 // Una vista como HTML y CSS sin JavaScript: lo que da el servidor antes de que
-// el programa arranque en la página (site/first.js). Sale de render.js, dibujado
+// el programa arranque en la página (pendiente en host/: site/README.md). Sale de render.js, dibujado
 // una vez por cada ancho (sm:, md:...) y tema; lo que cambia entre ellos va en
 // @media, y los estilos repetidos, en una sola clase.
 

@@ -1,0 +1,195 @@
+// Quién entra: el enlace con la clave, las sesiones (una por navegador, en su cookie), y
+// el control que usan Kintsugi Settings y `kintsugictl web link`. Ninguna función espera
+// (await): cada una acaba antes de que empiece otra petición.
+!# export start, link, opens, find, create, control, publish, unpublish
+!# import "fs"
+!# import "http"
+
+var MAX_SESSIONS = 32;   // al llegar, se cierra la que lleva más sin usarse
+var KINDS = ["apps"];   // lo que se le puede quitar a una sesión
+var BROWSERS = [["Edg", "Edge"], ["OPR/", "Opera"], ["Firefox/", "Firefox"], ["Chrome/", "Chrome"], ["Chromium/", "Chrome"], ["Safari/", "Safari"]];
+var SYSTEMS = [["Android", "Android"], ["iPhone", "iPhone"], ["iPad", "iPhone"], ["Windows", "Windows"], ["Mac OS", "Mac"], ["Linux", "Linux"]];
+
+var entries = [];       // {id, token, agent, created, seen, expires, allow}, por orden de llegada
+var gives = {};         // lo que da el servidor
+var fresh = {};         // lo que tendrán las sesiones nuevas
+var lasts = 0;          // segundos; 0: hasta que se pare el servidor
+var port = 0;
+var base = "";          // el enlace sin la clave
+var key = "";
+var key_expires = null;
+var secret = "";        // el del control
+var cookie_name = "";
+var record = "";        // el archivo del control
+
+function allow_of(from) {
+    var out = {};
+    for (k in KINDS) { out[k] = from?.[k] == true; }
+    return out;
+}
+
+function from_now() { return lasts > 0 ? time() + lasts : null; }
+function expired(when) { return when != null && time() >= when; }
+function new_key() { key = http.token(16); key_expires = from_now(); }
+function prune() { entries = entries.filter(e => !expired(e.expires)); }
+
+// options.lasts, en segundos (0 o null: no caduca).
+function start(options) {
+    gives = allow_of(options.gives);
+    fresh = allow_of(options.gives);
+    lasts = options.lasts ?? 0;
+    port = options.port;
+    base = "http://127.0.0.1:" + port + options.path + "?key=";
+    cookie_name = "kintsugi-" + port + "=";   // las cookies no distinguen puertos
+    secret = http.token(32);
+    entries = [];
+    new_key();
+}
+
+function link() { return base + key; }
+
+function opens(given) { return type(given) == "string" && http.same(given, key) && !expired(key_expires); }
+
+// La primera cookie de este puerto, o null.
+function token_of(cookies) {
+    if (type(cookies) != "string") { return null; }
+    for (part in cookies.split(";")) {
+        var c = part.trim();
+        if (c.startsWith(cookie_name) && c.length > cookie_name.length) { return c.slice(cookie_name.length); }
+    }
+    return null;
+}
+
+// {id, allow, expires, cookie}: una copia, o null. `cookie` es NOMBRE=VALOR, para volver a mandarla.
+function find(cookies) {
+    var token = token_of(cookies);
+    if (token == null) { return null; }
+    prune();
+    for (e in entries) {
+        if (!http.same(token, e.token)) { continue; }
+        e.seen = time();
+        return {id: e.id, allow: {...e.allow}, expires: e.expires, cookie: cookie_name + e.token};
+    }
+    return null;
+}
+
+function create(agent) {
+    prune();
+    if (entries.length >= MAX_SESSIONS) {
+        var oldest = entries[0];
+        for (e in entries) { if (e.seen < oldest.seen) { oldest = e; } }
+        close(oldest.id);
+    }
+    var token = http.token(32);
+    entries.push({id: http.token(9), token: token, agent: (agent ?? "").slice(0, 300), created: time(), seen: time(), expires: from_now(), allow: {...fresh}});
+    return cookie_name + token;
+}
+
+function close(id) {
+    var before = entries.length;
+    entries = entries.filter(e => e.id != id);
+    return entries.length < before;
+}
+
+// ---------------------------------------------------------------- el control
+
+function first_of(table, agent) {
+    for (row in table) { if (agent.includes(row[0])) { return row[1]; } }
+    return null;
+}
+
+// "Firefox on Linux": para reconocerla; lo dice el propio navegador.
+function browser_name(agent) {
+    var system = first_of(SYSTEMS, agent);
+    return (first_of(BROWSERS, agent) ?? "Browser") + (system ? " on " + system : "");
+}
+
+function seconds(when) { return when == null ? null : math.floor(when); }
+
+// Un null en un literal no se guarda: los que pueden serlo se ponen después.
+function shown(e) {
+    var out = {id: e.id, browser: browser_name(e.agent), created: seconds(e.created), seen: seconds(e.seen), allow: e.allow};
+    out.expires = seconds(e.expires);
+    return out;
+}
+
+function state() {
+    prune();
+    var out = {...gives, link: link(), new_sessions: fresh, sessions: entries.map(shown)};
+    out.link_expires = seconds(key_expires);
+    return out;
+}
+
+// /allow/ID/QUÉ/on|off. Da null si se pudo, o por qué no.
+function change_allow(order) {
+    var parts = order.split("/");   // "", "allow", ID, QUÉ, VALOR
+    if (parts.length != 5 || (parts[4] != "on" && parts[4] != "off")) { return "unknown order"; }
+    prune();
+    var id = parts[2], kind = parts[3], on = parts[4] == "on";
+    var allow = id == "new" ? fresh : entries.find(e => e.id == id)?.allow;
+    if (allow == null) { return "that session is already closed"; }
+    if (!KINDS.includes(kind)) { return "unknown permission"; }
+    if (on && !gives[kind]) { return "this web server does not give " + kind + ": start it with that option"; }
+    allow[kind] = on;
+    return null;
+}
+
+function answer(status, value) { return {status: status, body: to_json(value), stop: false}; }
+
+// Contesta a /_control...: {status, body, stop}.
+function control(r) {
+    var given = r.headers["authorization"];
+    // Un navegador manda Origin en un POST: de una página, nunca.
+    if (type(given) != "string" || r.headers["origin"] != null || !given.startsWith("Bearer ") || !http.same(given.slice(7), secret)) {
+        return answer(403, {error: "forbidden"});
+    }
+    var order = r.path.slice("/_control".length);
+    if (r.method == "GET" && order == "") { return answer(200, state()); }
+    if (r.method != "POST") { return answer(405, {error: "method not allowed"}); }
+    if (order == "/stop") { return {status: 200, body: to_json({stopping: true}), stop: true}; }
+    if (order == "/link") {
+        new_key();
+    } else if (order == "/close-all") {
+        new_key();
+        entries = [];
+    } else if (order.startsWith("/close/")) {
+        if (!close(order.slice(7))) { return answer(404, {error: "that session is already closed"}); }
+    } else if (order.startsWith("/allow/")) {
+        var problem = change_allow(order);
+        if (problem) { return answer(409, {error: problem}); }
+    } else {
+        return answer(404, {error: "unknown order"});
+    }
+    return answer(200, state());
+}
+
+// ¿Está cerrada para los demás usuarios? 63 = 077.
+function closed(dir) {
+    var i = fs.info(dir);
+    return i != null && i.dir && math.bit_and(i.mode, 63) == 0;
+}
+
+// El archivo con el secreto del control, que solo puede leer este usuario. La carpeta, o
+// la que la lleva, tiene que estar cerrada a los demás: si es de otro, tampoco se llega.
+function publish() {
+    var runtime = env("XDG_RUNTIME_DIR");
+    if (!runtime || !runtime.startsWith("/")) { return false; }
+    var dir = runtime + "/kintsugi-web", path = dir + "/" + port + ".json";
+    var pid = number((fs.real("/proc/self") ?? "").split("/").at(-1) ?? "");
+    var text = to_json({pid: pid, port: port, url: "http://127.0.0.1:" + port + "/_control", token: secret});
+    var ok = fs.mkdir(dir) && !fs.info(dir)?.link && (closed(dir) || closed(runtime))
+        && fs.remove(path)   // el de uno que no terminó bien
+        && fs.write(path, text, {mode: 384});
+    if (ok && math.bit_and(fs.info(path)?.mode ?? 511, 511) != 384) { fs.remove(path); ok = false; }
+    if (!ok) {
+        console.stderr("kintsugi-web: Kintsugi Settings will not see the sessions: " + path);
+        return false;
+    }
+    record = path;
+    return true;
+}
+
+function unpublish() {
+    if (record != "") { fs.remove(record); }
+    record = "";
+}

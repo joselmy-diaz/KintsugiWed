@@ -1,7 +1,7 @@
 // Lo que se pinta en un frame: las imágenes, la lista de sprites y WebGL 2 (batch.c
 // e images.c de Karakuri). Los sprites seguidos de la misma imagen son una llamada.
 
-export const SIZE = 32;      // bytes por sprite: 5 floats, 4 uint16 y 4 bytes
+const SIZE = 32;      // bytes por sprite: 5 floats, 4 uint16 y 4 bytes
 const FLOATS = SIZE / 4, SHORTS = SIZE / 2;
 const MAX_SPRITES = 1000000;
 

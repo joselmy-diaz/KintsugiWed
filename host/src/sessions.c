@@ -1,5 +1,5 @@
 // Las sesiones (una por navegador, en su cookie), el enlace con la clave y el control
-// que usan Kintsugi Settings y `kintsugictl web link`. Igual que bin/sessions.js.
+// que usan Kintsugi Settings y `kintsugictl web link`.
 #define _GNU_SOURCE
 #include "host.h"
 #include <ctype.h>
@@ -17,16 +17,11 @@
 #define MAX_SESSIONS 32   // al llegar, se cierra la que lleva más sin usarse
 #define FOREVER INT64_MAX
 
-typedef struct { char id[16], token[48], agent[301]; int64_t created, seen, expires; bool allow[ALLOW_COUNT]; } Entry;
-typedef struct Open { char id[16]; int fd, kind; char* what; struct Open* next; } Open;
-
-static const char* const KINDS[ALLOW_COUNT] = { "terminal", "apps", "daemon" };
-
+typedef struct { char id[16], token[48], agent[301]; int64_t created, seen, expires; bool apps; } Entry;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;   // todo lo de abajo
 static Entry entries[MAX_SESSIONS];                        // por orden de llegada
 static size_t entry_count;
-static Open* opened;
-static bool gives[ALLOW_COUNT], fresh[ALLOW_COUNT];        // lo del servidor y lo de las nuevas
+static bool gives, fresh;                                  // ¿apps? El servidor y las sesiones nuevas
 static int64_t lasts, key_expires;
 static char key[32], control_token[48], cookie_name[32], link_base[PATH_MAX], record[PATH_MAX];
 
@@ -38,12 +33,6 @@ static bool same(const char* a, const char* b) {
 static int64_t from_now(void) { return lasts == FOREVER ? FOREVER : now_ms() + lasts; }
 static void new_key(void) { random_url(key, 16); key_expires = from_now(); }
 
-// Corta las conexiones de una sesión (kind < 0: todas). Su hilo lo ve y las cierra.
-static void cut(const char* id, int kind) {
-    for (Open* o = opened; o; o = o->next)
-        if (strcmp(o->id, id) == 0 && (kind < 0 || o->kind == kind)) shutdown(o->fd, SHUT_RDWR);
-}
-
 static Entry* by_id(const char* id) {
     for (size_t i = 0; i < entry_count; i++) if (strcmp(entries[i].id, id) == 0) return &entries[i];
     return NULL;
@@ -52,7 +41,6 @@ static Entry* by_id(const char* id) {
 static bool close_entry(const char* id) {
     Entry* e = by_id(id);
     if (!e) return false;
-    cut(e->id, -1);
     size_t at = (size_t)(e - entries);
     memmove(e, e + 1, (entry_count - at - 1) * sizeof *e);
     entry_count--;
@@ -64,10 +52,9 @@ static void prune(void) {
     for (size_t i = entry_count; i-- > 0;) if (now >= entries[i].expires) close_entry(entries[i].id);
 }
 
-void sessions_start(const bool g[ALLOW_COUNT], int64_t lasts_ms, int port, const char* link_path) {
+void sessions_start(bool gives_apps, int64_t lasts_ms, int port, const char* link_path) {
     pthread_mutex_lock(&lock);
-    memcpy(gives, g, sizeof gives);
-    memcpy(fresh, g, sizeof fresh);
+    gives = fresh = gives_apps;
     lasts = lasts_ms > 0 ? lasts_ms : FOREVER;
     new_key();
     random_url(control_token, 32);
@@ -110,7 +97,7 @@ bool sessions_find(const char* cookies, Session* out) {
                 found = true;
                 e->seen = now_ms();
                 memcpy(out->id, e->id, sizeof out->id);
-                memcpy(out->allow, e->allow, sizeof out->allow);
+                out->apps = e->apps;
                 out->expires = e->expires;
                 snprintf(out->cookie, sizeof out->cookie, "%s%s", cookie_name, e->token);
             }
@@ -133,45 +120,11 @@ void sessions_create(const char* agent, char* cookie, size_t size) {
         close_entry(id);
     }
     Entry* e = &entries[entry_count++];
-    *e = (Entry){ .created = now_ms(), .seen = now_ms(), .expires = from_now() };
+    *e = (Entry){ .created = now_ms(), .seen = now_ms(), .expires = from_now(), .apps = fresh };
     random_hex(e->id, 6);
     random_url(e->token, 32);
     snprintf(e->agent, sizeof e->agent, "%s", agent ? agent : "");
-    memcpy(e->allow, fresh, sizeof fresh);
     snprintf(cookie, size, "%s%s", cookie_name, e->token);
-    pthread_mutex_unlock(&lock);
-}
-
-bool sessions_track(const char* id, int fd, int kind, const char* what) {
-    pthread_mutex_lock(&lock);
-    prune();
-    Entry* e = by_id(id);
-    bool ok = e && e->allow[kind];
-    if (ok) {
-        Open* o = must(calloc(1, sizeof *o));
-        memcpy(o->id, e->id, sizeof o->id);
-        o->fd = fd;
-        o->kind = kind;
-        o->what = must(strdup(what));
-        o->next = opened;
-        opened = o;
-    }
-    pthread_mutex_unlock(&lock);
-    return ok;
-}
-
-void sessions_untrack(int fd) {
-    pthread_mutex_lock(&lock);
-    for (Open** at = &opened; *at; at = &(*at)->next) {
-        Open* o = *at;
-        if (o->fd != fd) continue;
-        Entry* e = by_id(o->id);
-        if (e) e->seen = now_ms();
-        *at = o->next;
-        free(o->what);
-        free(o);
-        break;
-    }
     pthread_mutex_unlock(&lock);
 }
 
@@ -192,59 +145,44 @@ static void add_seconds(Buf* b, const char* name, int64_t ms) {
     else buf_printf(b, "\"%s\":%lld", name, (long long)(ms / 1000));
 }
 
-static void add_allow(Buf* b, const bool allow[ALLOW_COUNT]) {
-    for (int k = 0; k < ALLOW_COUNT; k++) buf_printf(b, "%s\"%s\":%s", k ? "," : "", KINDS[k], allow[k] ? "true" : "false");
-}
+static void add_apps(Buf* b, bool apps) { buf_printf(b, "\"apps\":%s", apps ? "true" : "false"); }
 
 static void add_state(Buf* b) {
     prune();
     buf_text(b, "{");
-    add_allow(b, gives);
+    add_apps(b, gives);
     buf_printf(b, ",\"link\":\"%s%s\",", link_base, key);
     add_seconds(b, "link_expires", key_expires);
     buf_text(b, ",\"new_sessions\":{");
-    add_allow(b, fresh);
+    add_apps(b, fresh);
     buf_text(b, "},\"sessions\":[");
     for (size_t i = 0; i < entry_count; i++) {
         const Entry* e = &entries[i];
         char browser[64];
         browser_name(e->agent, browser, sizeof browser);
-        Buf using = { 0 };
-        for (Open* o = opened; o; o = o->next) {
-            if (strcmp(o->id, e->id) != 0) continue;
-            if (using.len) buf_text(&using, ",");
-            buf_json(&using, o->what);
-        }
         buf_printf(b, "%s{\"id\":\"%s\",\"browser\":\"%s\",", i ? "," : "", e->id, browser);
         add_seconds(b, "created", e->created);
         buf_text(b, ",");
-        add_seconds(b, "seen", using.len ? now_ms() : e->seen);
+        add_seconds(b, "seen", e->seen);
         buf_text(b, ",");
         add_seconds(b, "expires", e->expires);
         buf_text(b, ",\"allow\":{");
-        add_allow(b, e->allow);
-        buf_printf(b, "},\"using\":[%s]}", using.len ? using.data : "");
-        buf_free(&using);
+        add_apps(b, e->apps);
+        buf_text(b, "}}");
     }
     buf_text(b, "]}");
 }
 
 // /allow/ID/QUÉ/on|off. Da NULL si se pudo, o por qué no.
-static const char* change_allow(char* rest, char* problem, size_t size) {
+static const char* change_allow(char* rest) {
     char *save = NULL, *id = strtok_r(rest, "/", &save), *what = strtok_r(NULL, "/", &save), *value = strtok_r(NULL, "/", &save);
     if (!value || strtok_r(NULL, "/", &save) || (strcmp(value, "on") != 0 && strcmp(value, "off") != 0)) return "unknown order";
     bool on = strcmp(value, "on") == 0, new = strcmp(id, "new") == 0;
     Entry* e = new ? NULL : by_id(id);
     if (!new && !e) return "that session is already closed";
-    int kind = 0;
-    while (kind < ALLOW_COUNT && strcmp(KINDS[kind], what) != 0) kind++;
-    if (kind == ALLOW_COUNT) return "unknown permission";
-    if (on && !gives[kind]) {
-        snprintf(problem, size, "this web server does not give %s: start it with that option", KINDS[kind]);
-        return problem;
-    }
-    (new ? fresh : e->allow)[kind] = on;
-    if (!on && e) cut(e->id, kind);
+    if (strcmp(what, "apps") != 0) return "unknown permission";
+    if (on && !gives) return "this web server does not give apps: start it with that option";
+    *(new ? &fresh : &e->apps) = on;
     return NULL;
 }
 
@@ -262,7 +200,6 @@ int sessions_control(const char* method, const char* path, const char* authoriza
     }
     int status = 200;
     const char* error = NULL;
-    char problem[128];
     pthread_mutex_lock(&lock);
     if (get) { /* solo el estado */ }
     else if (strncmp(order, "/close/", 7) == 0) { if (!close_entry(order + 7)) status = 404, error = "that session is already closed"; }
@@ -272,7 +209,7 @@ int sessions_control(const char* method, const char* path, const char* authoriza
     else if (strncmp(order, "/allow/", 7) == 0) {
         char* rest = must(strdup(order + 7));
         prune();
-        error = change_allow(rest, problem, sizeof problem);
+        error = change_allow(rest);
         if (error) status = 409;
         free(rest);
     }

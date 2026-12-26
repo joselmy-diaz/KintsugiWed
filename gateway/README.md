@@ -1,13 +1,13 @@
 # kintsugi-gateway
 
-La pasarela entre páginas web (la VM en JavaScript con el plugin `daemon`)
-y el demonio `kintsugid` de una máquina. El demonio no abre puertos: la
+La pasarela entre un programa de otra máquina (`daemon.connect`) y el
+demonio `kintsugid` de esta. Las páginas de `kintsugi-web` no la usan: no abren WebSockets. El demonio no abre puertos: la
 pasarela habla WebSocket (con TLS) por fuera y el protocolo de líneas del
 socket por dentro. No tiene permisos propios: cada conexión empieza con un
 **token remoto** y el demonio le da los permisos de ese token y nada más.
 
 ```
-página (VM web)  ──wss://casa:7443/──▶  kintsugi-gateway  ──socket──▶  kintsugid
+programa .pz     ──wss://casa:7443/──▶  kintsugi-gateway  ──socket──▶  kintsugid
    1.er mensaje: el token                remote <token>               comprueba firma,
    luego: una orden por mensaje          y luego las líneas           caducidad y permisos
 ```
@@ -30,17 +30,6 @@ página (VM web)  ──wss://casa:7443/──▶  kintsugi-gateway  ──socke
 Un token remoto solo puede llevar `state.read`, `state.write`,
 `state.delete` (alcance: claves como `home.*`) y `modules.use` (alcance:
 módulos). Caduca como mucho al año.
-
-En la página:
-
-```
-!# import "daemon"
-daemon.connect("wss://casa:7443/", "TOKEN");
-console.log(daemon.read("home.light"));
-daemon.write("home.light", "on");
-```
-
-o `trama/index.html?kbc=app.pz.kbc&gateway=wss://casa:7443/#token=TOKEN`.
 
 ## Desde otra máquina con kintsugictl (la VM de C)
 
@@ -103,8 +92,8 @@ permissions}`) y `daemon.close()` (vuelve al demonio local).
 ## Código
 
 - `src/websocket.c`: lo de RFC 6455 sin sockets (cabecera HTTP, tramas,
-  UTF-8): lo prueba `fuzz_gateway` de Kintsugi (allí hay una copia, la que usa
-  el cliente: si se cambia una, cambiar la otra).
+  UTF-8), del lado del servidor. Lo prueba `GatewayFuzz` (`tests/fuzz/`), que
+  solo está con `-DKINTSUGI_GATEWAY_FUZZ=ON` y Clang. El del cliente es el de Kintsugi.
 - `src/main.c`: opciones, TLS (OpenSSL), un hilo por conexión, límites.
 - `src/remoto.c`: copia del cliente en C. El que se usa (plugin `daemon` y
   `kintsugictl remote check`) es el de Kintsugi, `kit/vm/src/remoto/`.

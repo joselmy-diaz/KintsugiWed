@@ -1,0 +1,259 @@
+// Los programas dados en la línea de órdenes y las apps instaladas (las que puso
+// kintsugictl en el menú de aplicaciones: ctl/menu.pz de Kintsugi), y compilarlos.
+// Un programa es {name, title, file, dir, url, icon, installed}; `file` null: no está su código.
+!# export open, list, installed, find, find_app, compile, code, version, stamp, compiled, settled, tool, icons, kintsugictl, SECRETS
+!# import "fs"
+!# import "http"
+!# import "process"
+!# import "./saved.pz" in Saved
+
+var MAX_SAID = 262144;    // de los errores del compilador
+var TOOL_TIME = 120;      // segundos para una orden de kintsugictl
+var SECRETS = ["KINTSUGI_REMOTE", "KINTSUGI_REMOTE_TOKEN"];   // no los hereda nadie
+var PLAIN = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-";
+
+var programs = [];        // no cambian después de arrancar
+var settings = {};        // {apps, kintsugictl, web, work}
+var tool_env = {};
+var built = {};           // por archivo: ver compile
+var count = 0;            // de archivos compilados: sus nombres
+
+function folder_of(path) { return path.slice(0, path.length - path.split("/").at(-1).length - 1); }
+
+function make(name, title, file, url, icon, installed) {
+    var p = {name: name, title: title, url: url, installed: installed};
+    p.file = file;
+    p.dir = file ? folder_of(file) : null;
+    p.icon = icon;
+    return p;
+}
+
+// ---------------------------------------------------------------- los que se dieron
+
+// Un módulo (!# module) lo usa otro programa: no se abre.
+function is_module(file) {
+    return (fs.lines(file) ?? []).some(l => l == "!# module" || l.startsWith("!# module ") || l.startsWith("!# module\t"));
+}
+
+// Da null, o por qué no.
+function add(file, given) {
+    if (!file.endsWith(".pz")) { return given + " is not a .pz program"; }
+    var name = file.split("/").at(-1).slice(0, -3);
+    var other = find(name);
+    if (other != null) { return other.file == file ? null : "two programs are called " + name; }
+    programs.push(make(name, name, file, "/" + http.escape(name), null, false));
+    return null;
+}
+
+// options: {apps, kintsugictl, web, work}: si se dan las instaladas, el compilador, la
+// carpeta con el código de las páginas y la temporal. Da null, o por qué no se puede.
+function open(paths, options) {
+    settings = options;
+    var plugins = env("KINTSUGI_PLUGIN_PATH");
+    // Los módulos del navegador (web, karakuri) los conoce el compilador por su descriptor, y
+    // cuáles hay, por `place`: importar otro (fs, dbus...) es un error con su línea.
+    tool_env = {KINTSUGI_PLUGIN_PATH: (plugins ? plugins + ":" : "") + options.web + "/site/plugin",
+                KINTSUGI_PLACE: (fs.read(options.web + "/site/plugin/place") ?? "").split("\n")[0]};
+    var extra = options.web + "/site/plugin";
+    Saved.begin(share() + "/kintsugi/compiled", [where(options.kintsugictl), ...(fs.list(extra) ?? []).map(f => f.path)],
+                to_json(tool_env), stamp);
+    for (given in paths) {
+        var real = fs.real(given.startsWith("/") ? given : fs.cwd() + "/" + given);
+        if (real == null) { return given + " does not exist"; }
+        var files = [real];
+        if (fs.is_dir(real)) {
+            var inside = fs.list(real, {hidden: true});
+            if (inside == null) { return given + ": it cannot be read"; }
+            files = inside.filter(f => f.name.endsWith(".pz") && f.name != ".pz" && !is_module(f.path)).map(f => f.path);
+        }
+        for (file in files) {
+            var problem = add(file, given);
+            if (problem != null) { return problem; }
+        }
+    }
+    programs.sort((a, b) => a.name < b.name ? -1 : 1);
+    return null;
+}
+
+// Dónde está esa orden, para saber si es la misma.
+function where(command) {
+    if (command.includes("/")) { return fs.real(command) ?? command; }
+    var dir = (env("PATH") ?? "").split(":").find(d => d != "" && fs.exists(d + "/" + command));
+    return dir == null ? command : fs.real(dir + "/" + command);
+}
+
+function kintsugictl() { return settings.kintsugictl; }
+function list() { return programs; }
+function find(name) { return programs.find(p => p.name == name); }
+
+// ---------------------------------------------------------------- apps instaladas
+
+function share() { return env("XDG_DATA_HOME") || (env("HOME") ?? "") + "/.local/share"; }
+function icons() { return share() + "/kintsugi/icons"; }
+
+// ¿Está dentro de esa carpeta? Las dos, ya sin enlaces.
+function inside(path, dir) { return path != null && dir != null && path.startsWith(dir + "/"); }
+
+// Lo de detrás de KEY= en su línea, o null.
+function field(lines, key) {
+    var line = lines.find(l => l.startsWith(key + "="));
+    return line == null ? null : line.slice(key.length + 1);
+}
+
+// Exec="PROGRAMA" run ...: lo que escribe kintsugictl; otra cosa no es suya.
+function ours(exec) {
+    if (exec == null || !exec.startsWith("\"")) { return false; }
+    var parts = exec.split("\"");
+    return parts.length > 2 && parts[1] != "" && !parts[1].includes("\\") && !parts[1].includes("%") && parts[2].startsWith(" run ");
+}
+
+// Su archivo .pz, o null si no está su código.
+function app_file(name) {
+    for (base in [share(), "/usr/local/share"]) {
+        var app = base + "/kintsugi/apps/" + name;
+        var main = fs.read(app + "/main");
+        if (!main) { continue; }
+        var file = fs.real(app + "/files/" + main);
+        if (inside(file, fs.real(app + "/files")) && file.endsWith(".pz")) { return file; }
+    }
+    return null;
+}
+
+// Una app del menú de aplicaciones, o null.
+function find_app(name) {
+    if (!settings.apps || name == "") { return null; }
+    for (c in name) { if (!PLAIN.includes(c)) { return null; } }
+    var lines = fs.lines(share() + "/applications/kintsugi-" + name + ".desktop");
+    if (lines == null || !ours(field(lines, "Exec"))) { return null; }
+    // Solo los iconos que copió kintsugictl.
+    var icon = fs.real(field(lines, "Icon") || "/");
+    if (!inside(icon, fs.real(icons())) || !(icon.endsWith(".svg") || icon.endsWith(".png"))) { icon = null; }
+    return make(name, field(lines, "Name") || name, app_file(name), "/_app/" + name, icon, true);
+}
+
+// Todas, por título.
+function installed() {
+    var found = [];
+    for (f in fs.list(share() + "/applications") ?? []) {
+        if (!f.name.startsWith("kintsugi-") || !f.name.endsWith(".desktop") || f.name.length <= 17) { continue; }
+        var app = find_app(f.name.slice(9, -8));
+        if (app != null) { found.push(app); }
+    }
+    found.sort((a, b) => {
+        var x = a.title.toLowerCase(), y = b.title.toLowerCase();
+        return (x == y ? a.name < b.name : x < y) ? -1 : 1;
+    });
+    return found;
+}
+
+// Cuándo se creó su carpeta, que kintsugictl install hace siempre de nuevo: mientras sea la
+// misma, sus imágenes también. "" en un programa abierto desde su archivo, que puede cambiar.
+function version(p) {
+    var i = p.installed && p.dir ? fs.info(p.dir) : null;
+    return i ? i.modified.replace(".", "-") : "";
+}
+
+// ---------------------------------------------------------------- compilar
+
+// Una orden de kintsugictl como al compilar para una página: {ok, output, said}.
+function tool(argv) {
+    var r = await process.run([settings.kintsugictl, ...argv], {env: tool_env, drop: SECRETS, timeout: TOOL_TIME});
+    var said = ((r.output ?? "") + (r.errors ?? "")).slice(0, MAX_SAID);
+    if (r.error) { said += settings.kintsugictl + ": " + r.error; }
+    return {ok: r.ok == true && r.code == 0, output: r.output ?? "", said: said};
+}
+
+// Cómo están ahora esos archivos: otro texto si cambia uno, aparece o se quita.
+function stamp(files) {
+    var out = "";
+    for (f in files) {
+        var i = fs.info(f);
+        out += i == null ? "-," : i.modified + "/" + i.size + ",";
+    }
+    return out;
+}
+
+// De qué depende lo compilado: sus .pz (los dice el .map), los project.pz de sus carpetas y
+// lo que nombran sus directivas (!# charget "datos.json").
+function depends(file, map) {
+    var sources = fs.json(map)?.files;
+    if (sources == null) { return null; }
+    for (var dir = folder_of(file); dir != ""; dir = folder_of(dir)) { sources.push(dir + "/project.pz"); }
+    var all = [...sources];
+    for (s in sources) {
+        for (line in fs.lines(s) ?? []) {
+            if (!line.trim().startsWith("!#")) { continue; }
+            for (i, text in line.split("\"")) {
+                if (i % 2 == 1) { all.push(text.startsWith("/") ? text : folder_of(s) + "/" + text); }
+            }
+        }
+    }
+    return all;
+}
+
+// La marca de esos archivos si ya estaban así en `began`, cuando se empezó a leerlos; si no,
+// null: alguno cambió mientras tanto y no se sabe qué versión se leyó.
+function settled(files, began) {
+    for (f in files) { if (number(fs.info(f)?.modified ?? "0") >= began - 0.05) { return null; } }
+    return stamp(files);
+}
+
+// Lo nuevo pasa a ser lo que se da. Lo de antes se queda uno más: una página a medio cargar
+// puede estar pidiéndolo.
+function put(b, path, files, mark) {
+    if (b.old) { fs.remove(b.old); fs.remove(b.old + ".map"); }
+    b.old = b.path;
+    b.path = path;
+    b.files = files;
+    b.stamp = mark;
+}
+
+function build(p, b) {
+    count += 1;
+    var out = settings.work + "/" + count + ".kbc", began = time();
+    var saved = Saved.recall("program", p.file, [out, out + ".map"]);
+    if (saved != null) {
+        put(b, out, saved.files, saved.stamp);
+        return {ok: true, error: ""};
+    }
+    var r = await tool(["-i", "-o", out, p.file]);
+    if (!r.ok || !(fs.info(out)?.size > 0)) {
+        fs.remove(out);
+        fs.remove(out + ".map");
+        return {ok: false, error: r.said || "it does not compile"};
+    }
+    var files = depends(p.file, out + ".map");
+    put(b, out, files, files == null ? null : settled(files, began));
+    Saved.keep("program", p.file, files, b.stamp, null, [out, out + ".map"]);
+    return {ok: true, error: ""};
+}
+
+function fresh(b) { return b.stamp != null && b.stamp == stamp(b.files); }
+
+// {ok, error}. Se guarda mientras no cambien sus archivos; dos a la vez, una compilación.
+function compile(p) {
+    if (!p.file) { return {ok: false, error: ""}; }
+    if (built[p.file] == null) { built[p.file] = {busy: false, stamp: null}; }
+    var b = built[p.file], waited = false;
+    while (b.busy) {
+        waited = true;
+        await wait(0.01);
+    }
+    if (fresh(b)) { return {ok: true, error: ""}; }
+    if (waited && !b.last.ok) { return b.last; }
+    b.busy = true;
+    try { b.last = await build(p, b); } catch (e) { b.last = {ok: false, error: e.message}; }
+    b.busy = false;
+    return b.last;
+}
+
+// La marca de los archivos de lo último que se compiló, o null si no se sabe.
+function compiled(p) { return built[p.file ?? ""]?.stamp; }
+
+// La ruta de lo último que se compiló (o de sus líneas), o null.
+function code(p, map) {
+    var path = built[p.file ?? ""]?.path;
+    if (path == null) { return null; }
+    if (map) { path += ".map"; }
+    return fs.exists(path) ? path : null;
+}

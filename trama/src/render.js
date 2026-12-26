@@ -1,5 +1,4 @@
-// Documento de Trama → HTML, con las mismas cajas flex que TramaWeb
-// (server/src/web_app.c): `fill` crece, `auto` se ajusta y un número es
+// Documento de Trama → HTML, con cajas flex: `fill` crece, `auto` se ajusta y un número es
 // fijo; los colores salen del tema y el texto se aclara u oscurece si no se
 // leería sobre su fondo. Cada elemento con eventos lleva data-n (su índice
 // en `nodes`) y data-ev (qué eventos escucha).
@@ -8,12 +7,13 @@ import {
     attributeAtWidth, attributeState, getAttribute, transitionKind, transitionValid, easeValid, easeCss, easeDuration, isSpring,
     KEYFRAMES, PRESENCES, SPRING_MS, STATES,
 } from "./markup.js";
+import { Recent } from "./recent.js";
 import { inputFraction, inputSpec, inputValid, isControl, isNumeric } from "./input_type.js";
 import { ansiPieces } from "./ansi.js";
 import { over, contrast as contrastOf, adjust as adjustOf, shadowPreset } from "./theme.js";
 import { escapeHtml, formatF, formatG, parseFloatText, parseUnsigned } from "./format.js";
 
-// Atributo de transformación, su variable de CSS y su unidad (como en web_app.c).
+// Atributo de transformación, su variable de CSS y su unidad.
 const TRANSFORMS = [["translate-x", "--tx", "px"], ["translate-y", "--ty", "px"], ["rotate", "--rt", "deg"], ["scale", "--sc", ""]];
 
 export const POINTER_EVENTS = ["onClick", "onhover", "onmousedown", "onmouseup", "onwheel", "onkeydown", "onkeyup", "onkey", "onresize", "onChange", "onSubmit", "onClose",
@@ -32,12 +32,26 @@ const FIELD_HEIGHT = 40, CHECKBOX_SIZE = 20, COLOR_SWATCH = 18, COLOR_SWATCH_GAP
  * md:...), value(name) (texto de una variable para bind; null si no
  * existe), url(src) (URL de una imagen o video; null si no se sirve), flow
  * (las filas de una rejilla con md:grid-cols-N, con el mismo HTML a cualquier ancho: static.js).
- * Devuelve {html, nodes}; lanza Error si el documento no se puede pintar.
+ * Devuelve {html, nodes, chunks}; lanza Error si el documento no se puede pintar.
+ * chunks: dónde empieza y acaba en el HTML cada elemento, {start, end, children}
+ * (children null: no se mira dentro), para cambiar en la página solo lo distinto.
+ * memory (un RenderMemory): lo que salió en los dibujos anteriores.
  */
 export function renderHtml(doc, options) {
     const r = new Render(doc, options);
     r.element(doc.root, false, false);
-    return { html: r.out, nodes: r.nodes };
+    return { html: r.out, nodes: r.nodes, chunks: r.chunks[0] ?? null };
+}
+
+/** La etiqueta de apertura de cada elemento ya dibujado, con ese tema y ese ancho. */
+export class RenderMemory {
+    constructor() { this.theme = null; this.width = 0; this.tags = null; }
+    for(theme, width) {
+        if (theme !== this.theme || width !== this.width) {
+            Object.assign(this, { theme, width, tags: new Recent(4096), texts: new Recent(2048) });
+        }
+        return this;
+    }
 }
 
 const g = (x) => formatG(Math.fround(x));
@@ -54,17 +68,49 @@ class Render {
         this.url = options.url || ((src) => src);
         this.out = "";
         this.nodes = [];
+        this.chunks = [];     // los del elemento que se dibuja; null: no se apuntan
+        this.memory = options.memory?.for(this.theme, this.width) ?? null;
         this.backdrop = this.theme.colors.canvas;
         this.flow = Boolean(options.flow);
         this.form = false;   // dentro de un action=
         this.linkedTo = new Set();   // los id a los que lleva un href="#id"
         const find = (node) => {
-            const href = node.children && node.attrs ? getAttribute(node, "href") : null;
+            const href = node.known ? node.known.href : node.children && node.attrs ? getAttribute(node, "href") : null;
             if (href?.startsWith("#")) this.linkedTo.add(href.slice(1));
             for (const child of node.children ?? []) find(child);
         };
         find(doc.root);
         this.z = 0;   // la capa de quien contiene lo que se dibuja
+        this.enter();
+    }
+
+    // De qué depende la etiqueta de un elemento además de sus atributos.
+    enter() { this.scope = `${this.backdrop}|${this.z}|${this.form}`; }
+
+    /** Escribe la etiqueta de apertura (make da {out, ...}) o la de otro dibujo, y devuelve lo que dio make. */
+    open(node, parentHorizontal, make, url = null) {
+        const { memory } = this;
+        if (!memory || !node.known) {
+            const made = make();
+            this.out += made.out;
+            return made;
+        }
+        const linked = this.linkedTo.size > 0 && this.linkedTo.has(getAttribute(node, "id"));
+        const key = `${node.known.id}|${parentHorizontal}|${linked}|${this.scope}`, index = this.nodes.length;
+        let made = memory.tags.get(key);
+        if (made === undefined || (url !== null && made.url !== url)) {
+            made = memory.tags.set(key, make());
+            // Su número en `nodes` es de cada dibujo: se escribe al usarla.
+            const at = this.nodes.length > index ? made.out.indexOf(` data-n="${index}"`) + 9 : -1;
+            made.parts = at < 0 ? null : [made.out.slice(0, at), made.out.slice(at + String(index).length)];
+            this.out += made.out;
+            return made;
+        }
+        if (made.parts) {
+            this.nodes.push(node);
+            this.out += made.parts[0] + index + made.parts[1];
+        } else this.out += made.out;
+        return made;
     }
 
     attr(node, name) { return attributeAtWidth(node, name, this.width); }
@@ -242,7 +288,7 @@ class Render {
     }
 
     // ------------------------------------------------------------ movimiento
-    // Como TramaWeb: hover:/focus:/active: son clases con el valor en una
+    // hover:/focus:/active: son clases con el valor en una
     // variable; el borde y la sombra, un box-shadow de variables (clase k);
     // la transformación, translate/rotate/scale de variables (clase x) y
     // animate=, una animation con las @keyframes trama-NOMBRE.
@@ -256,7 +302,7 @@ class Render {
         return TRANSFORMS.some(([name]) => this.attr(node, name) !== null || this.anyState(node, name));
     }
 
-    // Las variables de la transformación y la animación (css_transform en web_app.c).
+    // Las variables de la transformación y la animación.
     transform(node) {
         let css = "";
         for (const [name, variable, unit] of TRANSFORMS) {
@@ -361,7 +407,7 @@ class Render {
         return `${variable}:0 ${g(s.offsetY)}px ${g(s.blur)}px ${g(s.spread)}px ${rgba(color)};`;
     }
 
-    // Borde y sombra de base (css_decor en web_app.c, apply_border en ui.c).
+    // Borde y sombra de base (apply_border en ui.c).
     decor(node, field) {
         if (!this.decorated(node, field)) return "";
         const c = this.theme.colors;
@@ -446,6 +492,16 @@ class Render {
 
     element(node, parentHorizontal) {
         if (node.type !== "element" || node.name === "context") return;
+        const chunk = { start: this.out.length, end: 0, children: null }, outer = this.chunks;
+        outer?.push(chunk);
+        this.chunks = null;
+        if (outer && ["ui", "column", "row", "scroll"].includes(node.name)) chunk.children = this.chunks = [];
+        this.draw(node, parentHorizontal);
+        this.chunks = outer;
+        chunk.end = this.out.length;
+    }
+
+    draw(node, parentHorizontal) {
         switch (node.name) {
             case "text": return this.text(node, parentHorizontal);
             case "button": return this.button(node, parentHorizontal);
@@ -468,6 +524,11 @@ class Render {
 
     // <text ansi>: cada trozo con el color que le toca.
     ansiHtml(text, color, backdrop) {
+        const texts = this.memory?.texts, key = `${color}|${backdrop}|${text}`;
+        return texts?.get(key) ?? (texts ? texts.set(key, this.ansiPieces(text, color, backdrop)) : this.ansiPieces(text, color, backdrop));
+    }
+
+    ansiPieces(text, color, backdrop) {
         return ansiPieces(this.theme, text).map((piece) => {
             const front = piece.color ?? color;
             let css = "";
@@ -485,6 +546,11 @@ class Render {
     }
 
     text(node, parentHorizontal) {
+        const { tag, color, backdrop, colored } = this.open(node, parentHorizontal, () => this.textTag(node, parentHorizontal));
+        this.out += `${this.textContent(node, colored ? (text) => this.ansiHtml(text, color, backdrop) : null)}</${tag}>`;
+    }
+
+    textTag(node, parentHorizontal) {
         const t = this.theme;
         const tag = this.tag(node, "span");
         let out = `<${tag} class="t${this.motionClasses(node, "background")}"`;
@@ -508,12 +574,15 @@ class Render {
         out += cssColor("color", color);
         if (this.flag(node, "underline", false)) out += "text-decoration:underline;";
         if (this.flag(node, "selectable", false)) out += "user-select:text;cursor:text;";
-        const ansi = this.flag(node, "ansi", false) ? (text) => this.ansiHtml(text, color, backdrop) : null;
-        out += `">${this.textContent(node, ansi)}</${tag}>`;
-        this.out += out;
+        return { out: `${out}">`, tag, color, backdrop, colored: this.flag(node, "ansi", false) };
     }
 
     button(node, parentHorizontal) {
+        const { tag } = this.open(node, parentHorizontal, () => this.buttonTag(node, parentHorizontal));
+        this.out += `${node.children.filter((ch) => ch.type === "text").map((ch) => escapeHtml(ch.text)).join("")}</${tag}>`;
+    }
+
+    buttonTag(node, parentHorizontal) {
         const t = this.theme, c = t.colors;
         const background = this.color(node, "background", c.button);
         const custom = this.attr(node, "background") !== null;
@@ -538,8 +607,7 @@ class Render {
         out += cssColor("--bg", background) + cssColor("--bg-hover", hover) + cssColor("--bg-active", pressed);
         out += cssColor("color", text);
         out += `font-size:${g(this.number(node, "size", t.sizes.button_text_size))}px;">`;
-        out += node.children.filter((ch) => ch.type === "text").map((ch) => escapeHtml(ch.text)).join("");
-        this.out += `${out}</${tag}>`;
+        return { out, tag };
     }
 
     input(node, parentHorizontal) {
@@ -625,6 +693,12 @@ class Render {
         const source = getAttribute(node, "src");
         const url = source !== null ? this.url(source) : null;
         if (url === null) { this.out += '<div class="missing"></div>'; return; }
+        this.open(node, parentHorizontal, () => this.mediaTag(node, url, parentHorizontal), url);
+        if (video) this.out += "</video>";
+    }
+
+    mediaTag(node, url, parentHorizontal) {
+        const video = node.name === "video";
         let out = video ? '<video class="m' : '<img class="m';
         out += this.motionClasses(node, "background");
         out += video ? '" playsinline' : '" alt=""';
@@ -645,7 +719,7 @@ class Render {
             (height > 0 ? this.cssSize({ kind: "fixed", px: height }, false, parentHorizontal) : "") +
             (width <= 0 && height <= 0 ? "flex:0 0 auto;" : ""));
         if ((width > 0) !== (height > 0)) out += `${width > 0 ? "height" : "width"}:auto;`;
-        this.out += out + (video ? '"></video>' : '">');
+        return { out: `${out}">`, url };
     }
 
     leafBox(node, parentHorizontal) {
@@ -690,14 +764,29 @@ class Render {
     }
 
     container(node, parentHorizontal) {
+        const outer = this.backdrop, outerZ = this.z, outerForm = this.form, outerScope = this.scope;
+        const { tag, horizontal, grid, flow, gap, backdrop, z } = this.open(node, parentHorizontal, () => this.containerTag(node, parentHorizontal));
+        this.backdrop = backdrop;
+        this.z = z;
+        if (tag === "form") this.form = true;
+        this.enter();
+        if (grid) this.cells(node, gap, flow);
+        else for (const child of node.children) this.element(child, horizontal);
+        this.backdrop = outer;
+        this.z = outerZ;
+        this.form = outerForm;
+        this.scope = outerScope;
+        this.out += `</${tag}>`;
+    }
+
+    containerTag(node, parentHorizontal) {
         const c = this.theme.colors;
         const grid = node.name === "grid", scroll = node.name === "scroll";
         const direction = this.attr(node, "direction");
         const horizontal = !grid && (direction !== null ? direction === "row" : node.name === "row");
         // Con flow, las filas son saltos (.br) que cada ancho enseña o no.
         const flow = grid && this.flow && node.attrs.some((a) => /:columns$/.test(a.name));
-        const tag = this.tag(node, "div"), outerForm = this.form;
-        if (tag === "form") this.form = true;
+        const tag = this.tag(node, "div");
         let out = `<${tag} class="${scroll ? "c s" : "c"}`;
         out += this.motionClasses(node, "background") + '"';
         out += this.nodeAttributes(node, scroll) + this.tagAttributes(node);
@@ -711,41 +800,36 @@ class Render {
         out += this.box(node, this.number(node, "padding", 0), gap, this.number(node, "radius", 0), background) + (flow ? "row-gap:0px;" : "");
         out += this.decor(node, false);
         out += this.motion(node, "background", over(background, this.backdrop));
-        const outer = this.backdrop, outerZ = this.z;
-        this.backdrop = over(background, outer);
+        let { z } = this;
         const position = this.attr(node, "position");
         if (position === "absolute" || position === "fixed") {
-            this.z = Math.max(this.z + 1, this.attr(node, "z") !== null ? Math.trunc(this.number(node, "z", 0)) : 0);
+            z = Math.max(z + 1, this.attr(node, "z") !== null ? Math.trunc(this.number(node, "z", 0)) : 0);
         }
-        this.out += out + '">';
-        if (grid) {
-            let columns = parseUnsigned(this.attr(node, "columns") ?? "1") ?? 1;
-            if (columns < 1 || columns > 64) columns = 1;
-            let index = 0, open = false;
-            for (const child of node.children) {
-                if (child.type !== "element") continue;
-                if (flow) {
-                    if (index > 0) this.out += `<div class="br" style="display:${index % columns === 0 ? "block" : "none"};height:${g(gap)}px;"></div>`;
-                    this.element(child, true);
-                    index++;
-                    continue;
-                }
-                if (!open) {
-                    this.out += '<div class="c" style="align-self:stretch;flex:0 0 auto;flex-direction:row;align-items:flex-start;' +
-                        (gap > 0 ? `gap:${g(gap)}px;` : "") + '">';
-                    open = true;
-                }
+        return { out: `${out}">`, tag, horizontal, grid, flow, gap, z, backdrop: over(background, this.backdrop) };
+    }
+
+    // Los hijos de una rejilla, por filas.
+    cells(node, gap, flow) {
+        let columns = parseUnsigned(this.attr(node, "columns") ?? "1") ?? 1;
+        if (columns < 1 || columns > 64) columns = 1;
+        let index = 0, open = false;
+        for (const child of node.children) {
+            if (child.type !== "element") continue;
+            if (flow) {
+                if (index > 0) this.out += `<div class="br" style="display:${index % columns === 0 ? "block" : "none"};height:${g(gap)}px;"></div>`;
                 this.element(child, true);
-                if (++index % columns === 0) { this.out += "</div>"; open = false; }
+                index++;
+                continue;
             }
-            if (open) this.out += "</div>";
-        } else {
-            for (const child of node.children) this.element(child, horizontal);
+            if (!open) {
+                this.out += '<div class="c" style="align-self:stretch;flex:0 0 auto;flex-direction:row;align-items:flex-start;' +
+                    (gap > 0 ? `gap:${g(gap)}px;` : "") + '">';
+                open = true;
+            }
+            this.element(child, true);
+            if (++index % columns === 0) { this.out += "</div>"; open = false; }
         }
-        this.backdrop = outer;
-        this.z = outerZ;
-        this.form = outerForm;
-        this.out += `</${tag}>`;
+        if (open) this.out += "</div>";
     }
 }
 
@@ -782,7 +866,7 @@ export const PRESENCE_TRANSFORMS = {
     "slide-left": "translateX(24px)", "slide-right": "translateX(-24px)",
 };
 
-/** El CSS base de la página (el mismo que sirve TramaWeb). */
+/** El CSS base de la página. */
 export const BASE_CSS = [
     "*,*::before,*::after{box-sizing:border-box}",
     ".trama-root{display:flex;flex-direction:column;overflow:hidden;font-family:\"Adwaita Sans\",Inter,\"DejaVu Sans\",system-ui,-apple-system,\"Segoe UI\",Roboto,sans-serif;--mono:\"Adwaita Mono\",\"DejaVu Sans Mono\",ui-monospace,monospace;position:relative;contain:layout;-webkit-font-smoothing:antialiased;user-select:none;-webkit-user-select:none}",

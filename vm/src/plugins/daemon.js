@@ -151,6 +151,10 @@ export function createDaemonPlugin(options = {}) {
             const error = (fn, msg) => vm.log("ERROR", `${fn.includes(".") ? fn : `daemon.${fn}`}: ${msg}`);
 
             const doConnect = (url, token) => {
+                if (host.off) {
+                    error("connect", "WebSockets are off in this page");
+                    return Promise.resolve(false);
+                }
                 if (!WebSocketImpl) {
                     error("connect", "this platform has no WebSocket");
                     return Promise.resolve(false);
@@ -246,7 +250,56 @@ export function createDaemonPlugin(options = {}) {
 
             const modules = () => ask("modules", "modules").then((r) => (r ? toValue(r.modules) : []));
 
+            // Los que ejecuta el servidor de la página (host.modules: nombre -> dirección;
+            // KintsugiWed/modules): sin demonio ni token, con la sesión de la página.
+            const pageModule = async (url, module, name, args) => {
+                try {
+                    const r = await (vm.host.fetch ?? fetch)(new URL(url, (vm.host.location ?? globalThis.location)?.href), { method: "POST",
+                        headers: { "Content-Type": "application/json" }, body: JSON.stringify(args ? { name, args: toPlain(args) } : { name }) });
+                    const got = r.ok ? JSON.parse(await r.text()) : { error: r.status === 403 ? "the session of this page ended" : `the server answered ${r.status}` };
+                    if (got.error === undefined) return toValue(got.value ?? null);
+                    error(`${module}.${name}`, got.error);
+                } catch (e) {
+                    error(`${module}.${name}`, `the server does not answer (${e.message})`);
+                }
+                return null;
+            };
+            const onPage = (module) => (Object.hasOwn(host.modules ?? {}, module) ? host.modules[module] : null);
+
+            // Variables de módulos de página que el programa ha leído ("módulo.nombre").
+            // Tras una llamada se vuelven a pedir y solo se redibuja si alguna cambió:
+            // la vista las dibuja con el valor guardado (value) y no se enteraría.
+            const pageVars = new Set();
+            let refreshing = false, again = false;
+            const refreshPageVars = async () => {
+                if (refreshing) { again = true; return; }   // una ronda más al acabar esta
+                refreshing = true;
+                try {
+                    do {
+                        again = false;
+                        let changed = false;
+                        await Promise.all([...pageVars].map(async (key) => {
+                            const dot = key.indexOf("."), module = key.slice(0, dot), name = key.slice(dot + 1);
+                            if (!onPage(module)) return;
+                            const before = JSON.stringify(toPlain(cache.get(key) ?? null));
+                            const v = await pageModule(onPage(module), module, name, null);
+                            cache.set(key, v);
+                            if (JSON.stringify(toPlain(v)) !== before) changed = true;
+                        }));
+                        if (changed) vm.touch();
+                    } while (again);   // (en el mismo paso que refreshing = false: no se pierde ninguna)
+                } finally {
+                    refreshing = false;
+                }
+            };
+
             const moduleUse = async (module, name, call, args) => {
+                if (onPage(module)) {
+                    const v = await pageModule(onPage(module), module, name, call ? args : null);
+                    if (!call) { cache.set(`${module}.${name}`, v); pageVars.add(`${module}.${name}`); }
+                    else if (pageVars.size) refreshPageVars();   // la función pudo cambiar las variables
+                    return v;
+                }
                 const line = call ? `module_call ${module} ${name} ${JSON.stringify(toPlain(args))}`
                                   : `module_get ${module} ${name}`;
                 const r = await ask(`${module}.${name}`, line, call ? 30000 : PLAZO_MS);
@@ -322,13 +375,13 @@ export function createDaemonPlugin(options = {}) {
                 _get: (ctx, args) => {
                     const [module, name] = args;
                     if (!isWord(module) || !isWord(name)) { error("module_get", "module and variable must be names"); return null; }
-                    if (!connectedNow()) { warn(`${module}.${name}`); return null; }
+                    if (!onPage(module) && !connectedNow()) { warn(`${module}.${name}`); return null; }
                     return value(`${module}.${name}`, `${module}.${name}`, moduleUse(module, name, false));
                 },
                 _call: (ctx, args) => {
                     const [module, name, ...rest] = args;
                     if (!isWord(module) || !isWord(name)) { error("module_call", "module and function must be names"); return null; }
-                    if (!connectedNow()) { warn(`${module}.${name}`); return null; }
+                    if (!onPage(module) && !connectedNow()) { warn(`${module}.${name}`); return null; }
                     if (vm.nested > 0) {
                         error(`${module}.${name}`, "a module function cannot be called here (call it from an event handler)");
                         return null;

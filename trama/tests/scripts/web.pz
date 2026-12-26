@@ -11,3 +11,4 @@ for (view in [
     <ui><button type="reset">x</button></ui>, <ui><row href="/a"><text href="/b">x</text></row></ui>,
     <ui><row action="/a"><row action="/b"/></row></ui>, <ui><input bind={n} href="/x"/></ui>, <ui><row md:href="/x"/></ui>
 ]) { console.log(trama.check(view)); }
+console.log("mouse and copy without a window:", trama.mouse() == null, trama.copy("x"));

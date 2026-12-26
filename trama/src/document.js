@@ -6,8 +6,8 @@ import { KDict, isCallable } from "../../vm/src/values.js";
 import { isNode, nodeTag, nodeAttrs, nodeChildren, nodeAt, nodeOrder, valueText } from "./node.js";
 import { orderedEntries } from "./order.js";
 import {
-    MarkupDocument, MarkupError, makeElement, makeText, validate, validateStyles,
-    MAX_ATTRIBUTES, MAX_NAME_LENGTH, MAX_VALUE_LENGTH,
+    MarkupDocument, MarkupError, makeElement, makeKnownElement, makeText, validate, validateStyles,
+    MAX_ATTRIBUTES, MAX_NAME_LENGTH, maxValueLength,
 } from "./markup.js";
 import { kindOf } from "./format.js";
 
@@ -83,7 +83,8 @@ export function buildDocument(view, basePath = "", vm = null) {
             } else {
                 text = valueText(value);
                 if (text === null) fail("attribute value not supported (use text, number, bool or function)", key);
-                if (text.length >= MAX_VALUE_LENGTH) text = text.slice(0, MAX_VALUE_LENGTH - 1);
+                const max = maxValueLength(key, text);
+                if (text.length >= max) text = text.slice(0, max - 1);
             }
             out.push([key, text]);
         }
@@ -109,7 +110,7 @@ export function buildDocument(view, basePath = "", vm = null) {
         // La etiqueta, si el mensaje no la nombra ya (como tk_document.c).
         const tag = nodeTag(node);
         try {
-            return makeElement(doc, tag, attributes, children, line);
+            return makeKnownElement(doc, tag, attributes, children, line);
         } catch (e) {
             if (e instanceof MarkupError) fail(e.message, e.message.includes(`<${tag}>`) ? undefined : tag, line);
             throw e;

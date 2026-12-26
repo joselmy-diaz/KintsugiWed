@@ -22,38 +22,70 @@ static pthread_mutex_t code_lock = PTHREAD_MUTEX_INITIALIZER;   // kbc y map
 
 static int by_name(const void* a, const void* b) { return strcmp((*(Program* const*)a)->name, (*(Program* const*)b)->name); }
 
-static void add_one(const char* file, const char* given, bool here) {
+void program_set(Program* p, const char* file) {
+    const char* base = strrchr(file, '/') + 1;
+    Buf url = { 0 };
+    *p = (Program){ .name = must(strndup(base, strlen(base) - 3)), .file = must(strdup(file)),
+        .dir = must(strndup(file, (size_t)(base - file) > 1 ? (size_t)(base - file) - 1 : 1)) };
+    buf_text(&url, "/");
+    buf_uri(&url, p->name);
+    p->url = url.data;
+}
+
+void program_clear(Program* p) {
+    free(p->name);
+    free(p->file);
+    free(p->dir);
+    free(p->url);
+    buf_free(&p->kbc);
+    buf_free(&p->map);
+    buf_free(&p->modules);
+}
+
+static void add_one(const char* file, const char* given) {
     if (!ends_with(file, ".pz")) fail("%s is not a .pz program", given);
     const char* base = strrchr(file, '/') + 1;
     char* name = must(strndup(base, strlen(base) - 3));
     Program* other = programs_find(name);
     if (other) {
-        if (strcmp(other->file, file) != 0 || here) fail("two programs are called %s", name);
-        free(name);   // en su carpeta, el que se dio con --server
+        if (strcmp(other->file, file) != 0) fail("two programs are called %s", name);
+        free(name);
         return;
     }
-    Program* p = must(calloc(1, sizeof *p));
-    p->name = name;
-    p->file = must(strdup(file));
-    p->dir = must(strndup(file, (size_t)(base - file) > 1 ? (size_t)(base - file) - 1 : 1));
-    p->here = here;
+    free(name);
+    Program* p = must(malloc(sizeof *p));
+    program_set(p, file);
     programs = must(realloc(programs, (program_count + 1) * sizeof *programs));
     programs[program_count++] = p;
     qsort(programs, program_count, sizeof *programs, by_name);
 }
 
-void programs_add(const char* path, bool here) {
+/* Un módulo (!# module) lo usa otro programa: no se abre. */
+static bool is_module(const char* file) {
+    Buf text = { 0 };
+    bool yes = false;
+    if (read_file(file, &text) && text.len > 0) {
+        for (const char* line = text.data; line && !yes; line = strchr(line, '\n')) {
+            line += *line == '\n';
+            yes = strncmp(line, "!# module", 9) == 0 && strchr(" \t\r\n", line[9]) != NULL;
+        }
+    }
+    free(text.data);
+    return yes;
+}
+
+void programs_add(const char* path) {
     char real[PATH_MAX];
     struct stat s;
     if (!realpath(path, real) || stat(real, &s) != 0) fail("%s does not exist", path);
-    if (here || !S_ISDIR(s.st_mode)) { add_one(real, path, here); return; }
+    if (!S_ISDIR(s.st_mode)) { add_one(real, path); return; }
     DIR* d = opendir(real);
     if (!d) fail("%s: %s", path, strerror(errno));
     for (struct dirent* e; (e = readdir(d));) {
         if (!ends_with(e->d_name, ".pz") || strlen(e->d_name) == 3) continue;
         char* file = NULL;
         if (asprintf(&file, "%s/%s", real, e->d_name) < 0) must(NULL);
-        add_one(file, path, false);
+        if (!is_module(file)) add_one(file, path);
         free(file);
     }
     closedir(d);
@@ -66,37 +98,49 @@ Program* programs_find(const char* name) {
     return NULL;
 }
 
+bool programs_tool(char* const* argv, Buf* said) {
+    // Los módulos del navegador (web, karakuri) los conoce el compilador por su descriptor.
+    const char* path = getenv("KINTSUGI_PLUGIN_PATH");
+    char* plugins = NULL;
+    if (asprintf(&plugins, "KINTSUGI_PLUGIN_PATH=%s%s%s/site/plugin", path ? path : "", path && *path ? ":" : "", host.web) < 0) must(NULL);
+    // Y cuáles hay: importar otro (fs, dbus...) es un error con su línea.
+    char place_file[PATH_MAX + 32], *place = NULL;
+    Buf list = { 0 };
+    snprintf(place_file, sizeof place_file, "%s/site/plugin/place", host.web);
+    if (!read_file(place_file, &list)) buf_text(&list, "");
+    if (asprintf(&place, "KINTSUGI_PLACE=%.*s", (int)strcspn(list.data, "\n"), list.data) < 0) must(NULL);
+    buf_free(&list);
+    char** env = environment((const char*[]){ plugins, place, NULL }, NULL);
+    int out[2];
+    if (pipe2(out, O_CLOEXEC) != 0) out[0] = out[1] = -1;
+    pid_t pid = 0;
+    int problem = launch(&pid, host.kintsugictl, argv, env, NULL, (int[]){ -1, out[1], out[1] }, 3);
+    environment_free(env);
+    free(plugins);
+    free(place);
+    if (out[1] >= 0) close(out[1]);
+    int status = -1;
+    if (!problem) {
+        char part[4096];
+        ssize_t n;
+        while (out[0] >= 0 && ((n = read(out[0], part, sizeof part)) > 0 || (n < 0 && errno == EINTR)))
+            if (n > 0 && said->len < MAX_SAID) buf_add(said, part, (size_t)n);
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) { }
+    } else {
+        buf_printf(said, "%s: %s", host.kintsugictl, strerror(problem));
+    }
+    if (out[0] >= 0) close(out[0]);
+    return status == 0;
+}
+
 bool programs_compile(Program* p, Buf* error) {
     char hex[16], out[PATH_MAX + 32], map[PATH_MAX + 48];
     random_hex(hex, 6);
     snprintf(out, sizeof out, "%s/%s.kbc", host.work, hex);
     snprintf(map, sizeof map, "%s.map", out);
-    // Los módulos del navegador (web, karakuri) los conoce el compilador por su descriptor.
-    const char* path = getenv("KINTSUGI_PLUGIN_PATH");
-    char* plugins = NULL;
-    if (asprintf(&plugins, "KINTSUGI_PLUGIN_PATH=%s%s%s/site/plugin", path ? path : "", path && *path ? ":" : "", host.web) < 0) must(NULL);
-    char** env = environment((const char*[]){ plugins, NULL }, NULL);
-    int said[2];
-    if (pipe2(said, O_CLOEXEC) != 0) said[0] = said[1] = -1;
-    pid_t pid = 0;
-    char* argv[] = { (char*)host.kintsugictl, "-i", "-o", out, p->file, NULL };
-    int problem = launch(&pid, host.kintsugictl, argv, env, NULL, (int[]){ -1, said[1], said[1] }, 3);
-    environment_free(env);
-    free(plugins);
-    if (said[1] >= 0) close(said[1]);
-    int status = -1;
-    if (!problem) {
-        char part[4096];
-        ssize_t n;
-        while (said[0] >= 0 && ((n = read(said[0], part, sizeof part)) > 0 || (n < 0 && errno == EINTR)))
-            if (n > 0 && error->len < MAX_SAID) buf_add(error, part, (size_t)n);
-        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) { }
-    } else {
-        buf_printf(error, "%s: %s", host.kintsugictl, strerror(problem));
-    }
-    if (said[0] >= 0) close(said[0]);
+    bool done = programs_tool((char*[]){ (char*)host.kintsugictl, "-i", "-o", out, p->file, NULL }, error);
     Buf kbc = { 0 }, lines = { 0 };
-    bool ok = status == 0 && read_file(out, &kbc) && kbc.len > 0;
+    bool ok = done && read_file(out, &kbc) && kbc.len > 0;
     if (ok) read_file(map, &lines);
     unlink(out);
     unlink(map);
@@ -105,13 +149,32 @@ bool programs_compile(Program* p, Buf* error) {
         buf_free(&kbc);
         return false;
     }
+    // Los que conecta. Solo se pregunta si llama a alguno: es otra orden.
+    Buf modules = { 0 };
+    if ((memmem(kbc.data, kbc.len, "_call", 5) || memmem(kbc.data, kbc.len, "_get", 4)) && !modules_find(p, &modules)) {
+        buf_add(error, modules.data, modules.len);
+        if (!error->len) buf_text(error, "kintsugictl module does not work: is it up to date?");
+        buf_free(&modules);
+        buf_free(&kbc);
+        buf_free(&lines);
+        return false;
+    }
     pthread_mutex_lock(&code_lock);
+    buf_free(&p->modules);
+    p->modules = modules;
     buf_free(&p->kbc);
     buf_free(&p->map);
     p->kbc = kbc;
     p->map = lines;
     pthread_mutex_unlock(&code_lock);
     return true;
+}
+
+bool programs_modules(Program* p, Buf* out) {
+    pthread_mutex_lock(&code_lock);
+    if (p->modules.len) buf_add(out, p->modules.data, p->modules.len);
+    pthread_mutex_unlock(&code_lock);
+    return out->len > 0;
 }
 
 bool programs_code(Program* p, bool map, Buf* out) {
@@ -185,8 +248,9 @@ Installed* installed_list(size_t* count) {
             char *title = field(text.data, "Name"), *icon = field(text.data, "Icon");
             if (!title || !*title) { free(title); title = must(strdup(name)); }
             list = must(realloc(list, (*count + 1) * sizeof *list));
-            list[(*count)++] = (Installed){ name, title, icon_file(share, icon), program };
+            list[(*count)++] = (Installed){ name, title, icon_file(share, icon) };
             free(icon);
+            free(program);
         } else {
             free(name);
         }
@@ -203,28 +267,48 @@ void installed_free(Installed* list, size_t count) {
         free(list[i].name);
         free(list[i].title);
         free(list[i].icon);
-        free(list[i].program);
     }
     free(list);
 }
 
-// Lo mismo que hace `kintsugictl run` (ctl/app_files.pz), sin reinstalarla si cambió:
-// eso pide la contraseña en este equipo y no lo decide una página.
-char** installed_environment(const char* name) {
-    char share[PATH_MAX - 32];
+// Las que se han abierto: una por archivo, y no se quitan.
+typedef struct Opened { struct Opened* next; Program program; } Opened;
+static Opened* opened;
+static pthread_mutex_t opened_lock = PTHREAD_MUTEX_INITIALIZER;
+
+Program* installed_program(const char* name) {
+    char share[PATH_MAX - 32], real[PATH_MAX], folder[PATH_MAX];
     share_dir(share, sizeof share);
     const char* bases[] = { share, "/usr/local/share" };
-    char *set = NULL, *remote_fd = "TRAMA_REMOTE_FD=3", *remote_html = "TRAMA_REMOTE_HTML=1";
-    for (size_t i = 0; i < 2 && !set; i++) {
-        char* path = NULL;
-        if (asprintf(&path, "%s/kintsugi/apps/%s/folder", bases[i], name) < 0) must(NULL);
-        Buf folder = { 0 };
-        if (read_file(path, &folder) && asprintf(&set, "KINTSUGI_APP_DIR=%s/kintsugi/apps/%s/files%s", bases[i], name, folder.data) < 0) must(NULL);
-        buf_free(&folder);
+    for (size_t i = 0; i < 2; i++) {
+        char *path = NULL, *files = NULL, *file = NULL;
+        Buf main_file = { 0 };
+        if (asprintf(&path, "%s/kintsugi/apps/%s/main", bases[i], name) < 0 ||
+            asprintf(&files, "%s/kintsugi/apps/%s/files", bases[i], name) < 0) must(NULL);
+        bool there = read_file(path, &main_file) && main_file.len > 0;
+        if (there && asprintf(&file, "%s/%s", files, main_file.data) < 0) must(NULL);
+        there = there && realpath(file, real) && realpath(files, folder) && ends_with(real, ".pz") &&
+                strncmp(real, folder, strlen(folder)) == 0 && real[strlen(folder)] == '/';
         free(path);
+        free(files);
+        free(file);
+        buf_free(&main_file);
+        if (!there) continue;
+        pthread_mutex_lock(&opened_lock);
+        Opened* o = opened;
+        while (o && (strcmp(o->program.file, real) != 0 || strcmp(o->program.name, name) != 0)) o = o->next;
+        if (!o) {
+            o = must(calloc(1, sizeof *o));
+            program_set(&o->program, real);
+            free(o->program.name);
+            free(o->program.url);
+            o->program.name = must(strdup(name));
+            if (asprintf(&o->program.url, "/_app/%s", name) < 0) must(NULL);
+            o->next = opened;
+            opened = o;
+        }
+        pthread_mutex_unlock(&opened_lock);
+        return &o->program;
     }
-    char** env = environment((const char*[]){ remote_fd, remote_html, set, NULL },
-                             (const char*[]){ "KINTSUGI_APP_DIR", "TRAMA_ROUTE", NULL });
-    free(set);
-    return env;
+    return NULL;
 }

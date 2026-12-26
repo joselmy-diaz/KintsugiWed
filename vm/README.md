@@ -62,7 +62,8 @@ puede esperar.
 | `daemon` | Por `kintsugi-gateway` con un token remoto: `daemon.connect(url, token)`, `read`, `write`, `delete`, `wait`, `modules`, `module_exists`, `connected`, `info`, `close` y los módulos con `!# connect`. Sin conectar avisa una vez y da null. Ver `../gateway/README.md` |
 | `http` | `get`, `post`, `request` y `query`, con `fetch`: el mismo resultado que en C; una dirección relativa es de la página. A otro sitio, solo si él lo permite (CORS). Sin `download` |
 | `terminal` | En `../terminal`, con su servidor en marcha: ver su README |
-| `fs`, `ffi`, `dbus`, `http` | No: el navegador no da acceso a archivos ni a programas o bibliotecas nativas (`http` podría hacerse con `fetch`) |
+| `pick` | Los archivos que elige quien mira la página: `file`, `files`, `text`, `base64` y `save`. Como el de KintsugiPlugins, pero solo se abre tras un clic (lo exige el navegador) |
+| `fs`, `ffi`, `dbus` | No: el navegador no da acceso a archivos ni a programas o bibliotecas nativas. `kintsugi-web` lo dice al compilar, con la línea del `!# import` (`site/plugin/place` es la lista de los que hay); esa parte va en un módulo (`!# connect`) |
 
 Límites que vienen de JavaScript (un solo hilo y sin bloquear):
 
@@ -78,6 +79,7 @@ Límites que vienen de JavaScript (un solo hilo y sin bloquear):
 
 ```sh
 node vm/tests/run_lenguaje.js [kintsugictl] [nombre...]
+node vm/tests/run_pick.js [kintsugictl]
 node vm/tests/fuzz_kbc.js [segundos] [semilla] [kintsugictl]
 ```
 
@@ -85,11 +87,12 @@ node vm/tests/fuzz_kbc.js [segundos] [semilla] [kintsugictl]
   `tests/compat/v8`, con su `.esperado` (salta los que piden otra máquina, procesos
   o archivos de verdad), y los propios de `tests/scripts/`, cuyo `.esperado` es lo
   que imprime la VM en C.
+- `run_pick.js`: el plugin `pick` con una página de mentira.
 - `fuzz_kbc.js`: `.kbc` cambiados al azar: tienen que acabar en un error, nunca en
   una excepción ni en un cuelgue.
 
 Buscan Kintsugi en `~/Desktop/Kintsugi` (al lado de la carpeta de los
-proyectos) o en `KINTSUGI_DIR`. En CTest: `WebVmLanguage` y `WebVmFuzz`.
+proyectos) o en `KINTSUGI_DIR`. En CTest: `WebVmLanguage`, `WebVmPick` y `WebVmFuzz`.
 
 ## Archivos
 
@@ -100,8 +103,12 @@ proyectos) o en `KINTSUGI_DIR`. En CTest: `WebVmLanguage` y `WebVmFuzz`.
 - `src/vm.js`: el executor, las llamadas y `await`.
 - `src/json.js`: `to_json` y `from_json`.
 - `src/methods.js`: métodos de arreglos, textos y números.
-- `src/plugins/`: `console`, `math`, `main`, `vm`, `parallel`, `daemon` (cliente
-  WebSocket de la pasarela).
+- `src/plugins/`: `console`, `math`, `main`, `vm`, `daemon` (cliente WebSocket de
+  la pasarela), que tiene siempre una VM (`core.js`), y `parallel`, `http` y
+  `pick`, opcionales. Node y las pruebas importan `src/index.js`, que los trae
+  todos; una página (`trama/src/page.js`) solo baja los que nombra el programa
+  (`pluginsNamed` en `core.js`, que busca el nombre exacto en el `.kbc`), como
+  `terminal`, `web` y `karakuri`.
 
 Si cambia el formato del bytecode o un opcode, hay que cambiarlo aquí
 también (y en la VM de Android cuando exista).

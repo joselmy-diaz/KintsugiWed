@@ -21,6 +21,11 @@ export function keyName(e) {
 export function listenKeys(root, send, on) {
     const document = root.ownerDocument;
     const listening = (name) => root.querySelector(`[data-ev~="${name}"]`) !== null;
+    // ¿`el` o algo dentro escucha `name`? Sin recorrer la página entera.
+    const within = (el, name) => {
+        const selector = `[data-ev~="${name}"]`;
+        return el.matches(selector) ? [el, ...el.querySelectorAll(selector)] : [...el.querySelectorAll(selector)];
+    };
     const top = () => modals.at(-1)?.el ?? null;
     let modals = [];   // [{el, back}]: abiertas, la de arriba la última
 
@@ -33,14 +38,17 @@ export function listenKeys(root, send, on) {
     const key = (name, info) => {
         if (!listening(name)) return;
         // Con una ventana modal que escucha teclas, son solo para ella.
-        const inside = top() ? [top(), ...top().querySelectorAll("*")].filter((el) => el.matches(`[data-ev~="${name}"]`)) : [];
+        const inside = top() ? within(top(), name) : [];
         send(name, inside.map((el) => el.getAttribute("data-n")), info);
     };
 
     // Con un onkey a la vista (y sin escribir en un campo) las teclas son del
     // programa, también el tabulador, como en C (keys_wanted): una terminal.
-    const owned = () => !isField(document.activeElement) &&
-        [top() ?? root, ...(top() ?? root).querySelectorAll("*")].some((el) => el.matches('[data-ev~="onkey"]'));
+    const owned = () => {
+        if (isField(document.activeElement)) return false;
+        const area = top() ?? root;
+        return area.matches('[data-ev~="onkey"]') || area.querySelector('[data-ev~="onkey"]') !== null;
+    };
     // Lo que el navegador haría además: mover el foco, bajar la página, buscar,
     // recargar... Copiar, cortar y pegar siguen siendo suyos.
     const stolen = (e) => (e.ctrlKey ? e.key.length === 1 && !"cvx".includes(e.key.toLowerCase())

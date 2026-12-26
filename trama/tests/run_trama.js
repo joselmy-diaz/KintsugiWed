@@ -16,7 +16,9 @@ import { fileURLToPath } from "node:url";
 import { VM } from "../../vm/src/index.js";
 import { kintsugictl } from "../../vm/tests/paths.js";
 import trama from "../src/index.js";
-import { BASE_CSS } from "../src/render.js";
+import { BASE_CSS, renderHtml, RenderMemory } from "../src/render.js";
+import { buildDocument } from "../src/document.js";
+import { changeTree, randomSource, randomTree, toNode } from "./random_tree.js";
 import { staticHtml } from "../src/static.js";
 import { Theme } from "../src/theme.js";
 import { acceptInput, formatInput, inputSpec, inputValid, stepInput } from "../src/input_type.js";
@@ -152,7 +154,7 @@ async function eventsTest() {
     const html0 = view.html;
     check(html0.includes(">Clics: 0</span>"), "first render shows Clics: 0");
     check(html0.includes('class="c"') && html0.includes("padding:16px;gap:8px;"), "p-4 gap-2 as padding:16px;gap:8px");
-    check(/id="t-sumar"/.test(html0) && !/id="t-clics"/.test(html0), "id only on elements with events (as TramaWeb)");
+    check(/id="t-sumar"/.test(html0) && !/id="t-clics"/.test(html0), "id only on elements with events");
     const buttons = view.nodes.map((n, i) => [n, i]).filter(([n]) => n.name === "button").map(([, i]) => i);
     const inputs = view.nodes.map((n, i) => [n, i]).filter(([n]) => n.name === "input").map(([, i]) => i);
     check(buttons.length === 2 && inputs.length === 2, "two buttons and two inputs with data-n");
@@ -220,8 +222,7 @@ async function htmlTest() {
     return problems;
 }
 
-// Borde, foco y sombra: lo mismo que comprueba test_styles de TramaWeb con
-// Trama/tests/style_test.trama.
+// Borde, foco y sombra, con Trama/tests/style_test.trama.
 const STYLES_PZ = `!# import "trama"
 let a = "";
 function App() {
@@ -260,7 +261,7 @@ async function stylesTest() {
     return problems;
 }
 
-// Transformaciones y animate (lo que comprueba test_transforms de TramaWeb).
+// Transformaciones y animate.
 const MOTION_PZ = `!# import "trama"
 function App() {
     return <ui p-4 gap-4>
@@ -470,6 +471,67 @@ trama.window(App, {title: "Daemon", width: 300, height: 200});
 }
 
 // Lo que deja escribir cada tipo y cuándo vale (TramaInputTypeTests en C).
+// Con lo que se aprovecha del dibujo anterior sale lo mismo que sin ello, y los
+// trozos (chunks) son los de cada elemento.
+function memoryTest() {
+    const problems = [], theme = new Theme();
+    for (let seed = 1; seed <= 150 && problems.length < 5; seed++) {
+        const r = randomSource(seed * 7919), ids = { next: 0 }, tree = randomTree(r, 0, ids), memory = new RenderMemory();
+        for (let step = 0; step < 8; step++) {
+            const width = step === 5 ? 500 : 900;
+            const draw = (m) => renderHtml(buildDocument(toNode(tree)), { theme, width, value: () => "v", url: (s) => `/${s}`, memory: m });
+            const kept = draw(memory), fresh = draw(null);
+            if (kept.html !== fresh.html || JSON.stringify(kept.chunks) !== JSON.stringify(fresh.chunks) || kept.nodes.length !== fresh.nodes.length) problems.push(`  seed ${seed}, step ${step}: not the same`);
+            const wrong = (c) => !/^<.*>$/s.test(kept.html.slice(c.start, c.end)) || (c.children ?? []).some((x) => x.start < c.start || x.end > c.end || wrong(x));
+            if (wrong(kept.chunks)) problems.push(`  seed ${seed}, step ${step}: a piece is not an element`);
+            changeTree(r, tree, ids);
+        }
+    }
+    return problems;
+}
+
+// Un texto con separadores no se confunde con otros atributos en lo que se recuerda (markup.js).
+function knownTest() {
+    const html = (attrs) => renderHtml(buildDocument(toNode({ tag: "ui", attrs: new Map(), text: null,
+        children: [{ tag: "row", attrs: new Map(attrs), children: [], text: null }] })), { theme: new Theme(), width: 900, value: () => "" }).html;
+    html([["id", "a"], ["opacity", "0.5"]]);
+    const forged = html([["id", "a\0opacity\0=0.5"]]);
+    return /opacity:/.test(forged) ? ["  an id with \\0 took the style of other attributes"] : [];
+}
+
+const CANVAS_PZ = `!# import "trama"
+var pts = [10, 10, 4, 16711680, 1];
+function move(e) { pts = [20, 20, 4, 16711680, 1]; }
+function nudge(e) { pts[0] = pts[0] + 1; }
+function App() {
+    return <column>
+        <canvas width="100" height="100" points={pts}/>
+        <button onClick={move}>Move</button>
+        <button onClick={nudge}>Nudge</button>
+    </column>;
+}
+trama.window(App, {title: "Canvas"});
+`;
+
+// Si solo cambian los puntos de un lienzo el HTML es el mismo, pero hay que pintarlo.
+async function canvasTest() {
+    writeFileSync(join(work, "canvas.pz"), CANVAS_PZ);
+    let view = null;
+    const running = run("canvas", { onView: (v) => { view = v; } });
+    await sleep(10);
+    if (!view) return ["  no view"];
+    const problems = [], buttons = view.nodes.map((n, i) => [n, i]).filter(([n]) => n.name === "button").map(([, i]) => i);
+    for (const [i, what] of [[0, "new points"], [1, "a point changed in place"]]) {
+        const html = view.html;
+        view.dispatch("onClick", [buttons[i]]);
+        if (!view.update() || view.html !== html) problems.push(`  ${what}: update() does not say that the page must be painted`);
+    }
+    if (view.update()) problems.push("  nothing changed but update() says so");
+    view.close();
+    await running;
+    return problems;
+}
+
 function typesTest() {
     const problems = [];
     const spec = (type, more = {}) => inputSpec({ name: "input", line: 1, attrs: Object.entries({ type, ...more }).map(([name, value]) => ({ name, value })) });
@@ -497,7 +559,7 @@ try {
     cpSync(src, work, { recursive: true });
     const tests = [...SCRIPTS.map((n) => [n, () => scriptTest(n)]), ["events", eventsTest], ["html", htmlTest], ["static", staticTest], ["theme file", themeFileTest],
         ["styles", stylesTest], ["motion", motionTest],
-        ["browser routes", routesTest], ["fields", fieldsTest], ["daemon", daemonTest], ["types", typesTest]];
+        ["browser routes", routesTest], ["fields", fieldsTest], ["daemon", daemonTest], ["types", typesTest], ["memory", memoryTest], ["known attributes", knownTest], ["canvas points", canvasTest]];
     for (const [name, fn] of tests) {
         let problems;
         try {

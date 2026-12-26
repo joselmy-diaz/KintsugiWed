@@ -1,0 +1,43 @@
+// Una carpeta de este equipo, en la página: verla, abrir un texto y subir un
+// archivo desde el equipo de quien mira. El módulo (folder.pz) corre donde está
+// kintsugi-web; esto, en el navegador.
+//   kintsugictl module allow modules/example/folder.pz
+//   kintsugi-web modules/example/files.pz --open
+!# import "trama"
+!# import "pick"
+!# connect "./folder.pz" in folder
+
+var files = [];
+var shown = "";
+var state = "";
+var PART = 300000;   // bytes de cada llamada; en base64 la página no espera de más
+
+function refresh() { files = folder.list() ?? []; }
+
+function show(name) { shown = folder.read(name) ?? "It is not a text"; }
+
+function upload() {
+    var f = await pick.file({title: "Upload a file"});
+    if (f == null) { return; }
+    if (!folder.start(f.name)) { state = "That name is not valid"; return; }
+    var at = 0;
+    while (at < f.size) {
+        var part = await pick.base64(f, at, PART);
+        if (part == null || !folder.add(f.name, part)) { state = "It could not be uploaded"; return; }
+        at += PART;
+        state = "Uploading " + f.name + ": " + math.min(100, math.round(at * 100 / f.size)) + " %";
+    }
+    state = f.name + " uploaded";
+    refresh();
+}
+
+function App() {
+    return <column p-6 gap-3>
+        <text size="22">My folder</text>
+        <row gap-2><button id="upload" onClick={upload}>Upload a file</button><text id="state">{state}</text></row>
+        {files.map(f => <row gap-3><button id={"open-" + f.name} onClick={() => show(f.name)}>{f.name}</button><text>{f.size} bytes</text></row>)}
+        <text id="shown">{shown}</text>
+    </column>;
+}
+refresh();
+trama.window(App, {title: "Files"});

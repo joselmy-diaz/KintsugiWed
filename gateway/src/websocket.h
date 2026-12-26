@@ -1,7 +1,7 @@
 // WebSocket mínimo (RFC 6455) para kintsugi-gateway: lo justo para mandar
 // líneas del protocolo del demonio. Sin extensiones ni subprotocolos; solo
 // tramas de texto, ping/pong y cierre; mensajes de hasta WS_MENSAJE_MAX.
-// Funciones puras (sin sockets): las prueba fuzz_gateway.
+// Funciones puras (sin sockets): las prueba GatewayFuzz (tests/fuzz).
 #ifndef KINTSUGI_GATEWAY_WEBSOCKET_H
 #define KINTSUGI_GATEWAY_WEBSOCKET_H
 

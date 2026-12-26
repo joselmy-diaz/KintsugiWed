@@ -1,14 +1,13 @@
 // La vista en la página: pone el HTML de view.js en el DOM y le pasa los
-// eventos del navegador. Es el cliente de TramaWeb (server/src/web_client.c)
-// sin servidor. Cada parte, en su archivo: morph.js (llevar el DOM al HTML
+// eventos del navegador. Cada parte, en su archivo: morph.js (llevar el DOM al HTML
 // nuevo), motion.js (layout, enter y exit), gestures.js (arrastrar), fields.js
 // (los campos) y keys.js (el teclado y las ventanas modales).
 
 import { BASE_CSS, rgba, rootCss } from "./render.js";
-import { morphTree } from "./morph.js";
+import { morphParts, morphTree } from "./morph.js";
 import { createMotion } from "./motion.js";
 import { createGestures } from "./gestures.js";
-import { listenFields } from "./fields.js";
+import { listenFields, syncFields } from "./fields.js";
 import { listenKeys } from "./keys.js";
 
 const MENU_CSS = [
@@ -57,6 +56,110 @@ function drawCanvases(root, view) {
             g.beginPath();
             g.arc(num(p[i]), num(p[i + 1]), Math.max(0, num(p[i + 2])), 0, Math.PI * 2);
             g.fill();
+        }
+    }
+}
+
+/** trama.copy. Sin https (ni 127.0.0.1) el navegador no da navigator.clipboard. */
+function copyText(document, text) {
+    const clipboard = globalThis.navigator?.clipboard;
+    if (clipboard) { clipboard.writeText(text).catch(() => {}); return true; }
+    const focused = document.activeElement, area = document.createElement("textarea");
+    area.value = text;
+    area.style.cssText = "position:fixed;opacity:0";
+    document.body.appendChild(area);
+    area.select();
+    const done = document.execCommand("copy");
+    area.remove();
+    focused?.focus?.();
+    return done;
+}
+
+// ---------------------------------------------------------------- cambios
+
+/**
+ * Los trozos de la página que cambian entre dos dibujos ({html, chunks} de
+ * render.js), con `top` el elemento que enseña el primero: [{el, html}], o
+ * null si no se puede saber dónde están.
+ */
+export function changedParts(top, before, after) {
+    const parts = [];
+    const text = (html, c) => html.slice(c.start, c.end);
+    const visit = (el, a, b) => {
+        if (text(before.html, a) === text(after.html, b)) return true;
+        const same = a.children?.length > 0 && b.children?.length > 0 &&
+            before.html.slice(a.start, a.children[0].start) === after.html.slice(b.start, b.children[0].start);
+        // Si algo más vive ahí (o falta), sus sitios no son los del HTML.
+        if (same && el.childNodes.length !== a.children.length) return false;
+        // Hijo a hijo, si están en su sitio; si no (una lista desplazada), shifted.
+        const list = same ? shifted(el, a, b) : null;
+        if (!list && same && a.children.length === b.children.length) return a.children.every((child, i) => visit(el.childNodes[i], child, b.children[i]));
+        if (list) parts.push(list);
+        else parts.push({ el, html: text(after.html, b) });
+        return true;
+    };
+    // Una lista que se desplazó (la rueda en un editor, una fila más o menos): los
+    // hijos con el mismo HTML, en el mismo orden, se quedan; entre dos de esos, los
+    // que tienen la misma etiqueta se miran por dentro; el resto se quita o se crea.
+    // Solo sin claves (data-key), que el morph tiene que poder seguir.
+    let broken = false;
+    const opening = (html, c) => html.slice(c.start, c.children?.length ? c.children[0].start : c.end);
+    const shifted = (el, a, b) => {
+        const olds = a.children.map((c) => text(before.html, c)), news = b.children.map((c) => text(after.html, c));
+        const where = new Map();
+        olds.forEach((html, i) => { if (!where.has(html)) where.set(html, []); where.get(html).push(i); });
+        const keep = new Array(news.length).fill(-1), inside = new Array(news.length).fill(false);
+        let last = -1;
+        let moved = 0, still = 0;
+        news.forEach((html, j) => {
+            const at = where.get(html)?.find((i) => i > last);
+            if (at !== undefined) { keep[j] = at; last = at; if (at === j) still++; else moved++; }
+        });
+        // Con las mismas posiciones, desplazar solo si se aprovecha más que yendo hijo a hijo.
+        if (olds.length === news.length && moved <= olds.filter((html, i) => html === news[i]).length - still) return null;
+        // Entre dos que se quedan: por orden, los de la misma etiqueta.
+        let from = 0;
+        for (let j = 0; j <= news.length; j++) {
+            if (j < news.length && keep[j] < 0) continue;
+            const until = j < news.length ? keep[j] : olds.length;
+            let i = from, start = j - 1;
+            while (start >= 0 && keep[start] < 0) start--;
+            for (let k = start + 1; k < j; k++) {
+                while (i < until && opening(before.html, a.children[i]) !== opening(after.html, b.children[k])) i++;
+                if (i >= until) break;
+                keep[k] = i; inside[k] = true; i++;
+            }
+            if (j < news.length) from = keep[j] + 1;
+        }
+        const kept = keep.filter((i) => i >= 0).length;
+        if (kept < Math.max(1, Math.min(olds.length, news.length) / 2)) return null;
+        const keyed = (html) => html.includes("data-key=");
+        const used = new Set(keep);
+        if (olds.some((html, i) => !used.has(i) && keyed(html)) || news.some((html, j) => keep[j] < 0 && keyed(html))) return null;
+        for (let j = 0; j < news.length; j++) {
+            if (inside[j] && !visit(el.childNodes[keep[j]], a.children[keep[j]], b.children[j])) broken = true;
+        }
+        return { el, list: keep.map((i, j) => (i >= 0 ? el.childNodes[i] : news[j])), gone: [...el.childNodes].filter((_, i) => !used.has(i)) };
+    };
+    const whole = visit(top, before.chunks, after.chunks);
+    return whole && !broken ? parts : null;
+}
+
+/** Aplica las listas de changedParts: quita lo que no sigue, crea lo nuevo; lo que se queda no se mueve. */
+export function applyLists(lists, parse, { remove, added }) {
+    for (const { el, list, gone } of lists) {
+        for (const old of gone) remove(old, el);
+        let cursor = el.firstChild;
+        for (const item of list) {
+            if (typeof item !== "string") {
+                // Lo que se despide (una animación de salida) sigue ahí un momento: se salta.
+                while (cursor && cursor !== item && gone.includes(cursor)) cursor = cursor.nextSibling;
+                if (cursor === item) cursor = cursor.nextSibling;
+                continue;
+            }
+            const made = parse(item).firstChild;
+            el.insertBefore(made, cursor);
+            if (made.nodeType === 1) added(made);
         }
     }
 }
@@ -115,12 +218,36 @@ export function mountDom(container, view, options = {}) {
     const keys = listenKeys(root, send, on);
     listenFields(root, view, on, report);
 
-    const apply = () => {
+    const parse = (html) => {
         const template = document.createElement("template");
-        template.innerHTML = view.html;
+        template.innerHTML = html;
+        return template.content;
+    };
+    // Lo que hay en la página: {html, chunks} y `el`, el elemento que lo enseña.
+    // Puede haber más cosas en root (una capa): solo se toca ese elemento.
+    let shown = null;
+    const change = () => {
+        const next = view.chunks ? { html: view.html, chunks: view.chunks, el: null } : null;
+        const top = shown?.el?.parentNode === root ? shown.el : null;
+        const parts = top && next ? changedParts(top, shown, next) : null;
+        shown = null;
+        const lists = parts?.filter((p) => p.list) ?? [];
+        const whole = parts?.filter((p) => !p.list) ?? [];
+        if (parts && morphParts(root, whole.map(({ el, html }) => ({ el, to: parse(html).firstChild })), motion)) applyLists(lists, parse, motion);
+        else {
+            const content = parse(view.html);
+            if (!top || content.childNodes.length !== 1 || !morphParts(root, [{ el: top, to: content.firstChild }], motion)) {
+                morphTree(root, content, motion);
+            }
+        }
+        if (next) next.el = top?.parentNode === root ? top : root.firstElementChild;
+        shown = next;
+    };
+    const apply = () => {
         const focused = root.contains(document.activeElement) ? document.activeElement : null;
         motion.before(gestures.busy);
-        morphTree(root, template.content, motion);
+        change();
+        syncFields(root, view);
         gestures.reapply();
         motion.after(gestures.busy);
         // Mover un elemento en el DOM le quita el foco.
@@ -128,8 +255,7 @@ export function mountDom(container, view, options = {}) {
         keys.update();
         drawCanvases(root, view);
         for (const video of root.querySelectorAll("video[data-autoplay]")) {
-            // Aún sin su archivo (screen/src/html.js lo pide a la app): fallaría.
-            if (video.tramaStarted || video.src.startsWith("data:")) continue;
+            if (video.tramaStarted) continue;
             video.tramaStarted = true;
             // Los navegadores bloquean el autoplay con sonido: entonces se silencia.
             video.play()?.catch?.(() => { video.muted = true; video.play().catch(() => {}); });
@@ -190,20 +316,41 @@ export function mountDom(container, view, options = {}) {
         const nodes = targets(e.target, "onhover", e.relatedTarget);
         if (nodes.length) send("onhover", nodes);
     });
-    let lastWheel = 0, wheel = { dx: 0, dy: 0 };
+    // Una vez por fotograma: el ratón y sobre todo el panel táctil mandan muchos más.
+    let turning = 0, lastWheel = 0, wheel = { dx: 0, dy: 0 }, lastEvent = null;
+    const nextFrame = globalThis.requestAnimationFrame ?? ((f) => setTimeout(f, 16));
     on(root, "wheel", (e) => {
         // Como SDL: en muescas, y hacia arriba es positivo.
         const unit = e.deltaMode === 0 ? 100 : e.deltaMode === 1 ? 3 : 1;
+        if (e.timeStamp - lastWheel > 300 && !turning) wheel = { dx: 0, dy: 0 };   // lo que sobró de otro gesto
+        lastWheel = e.timeStamp;
+        lastEvent = e;
         wheel.dx += e.deltaX / unit;
         wheel.dy -= e.deltaY / unit;
-        const t = Date.now();
-        if (t - lastWheel < 120) return;
-        lastWheel = t;
-        const nodes = targets(e.target, "onwheel", null), turned = wheel;
-        wheel = { dx: 0, dy: 0 };
-        if (nodes.length) send("onwheel", nodes, turned);
+        // Menos de un tercio de muesca (una línea) se junta con lo siguiente.
+        if (turning || Math.max(Math.abs(wheel.dx), Math.abs(wheel.dy)) < 0.33) return;
+        turning = nextFrame(() => {
+            turning = 0;
+            // Si lo que había bajo el ratón ya no está (se volvió a dibujar), lo que hay ahora.
+            const { target, clientX, clientY } = lastEvent;
+            const at = root.contains(target) ? target : document.elementFromPoint(clientX, clientY);
+            const nodes = root.contains(at) ? targets(at, "onwheel", null) : [], turned = wheel;
+            wheel = { dx: 0, dy: 0 };
+            if (nodes.length) send("onwheel", nodes, turned);
+            view.flushNow?.();   // en este mismo fotograma
+        });
     }, { passive: true });
     on(document, "keydown", (e) => { if (e.key === "Escape") closeMenu(); });
+
+    // trama.mouse. En la captura: antes de que un elemento lo atienda o lo pare.
+    const mouse = { x: 0, y: 0, down: false, shift: false };
+    const follow = (e) => {
+        const box = root.getBoundingClientRect();
+        Object.assign(mouse, { x: Math.round(e.clientX - box.left), y: Math.round(e.clientY - box.top), down: (e.buttons & 1) === 1, shift: e.shiftKey });
+    };
+    for (const type of ["pointerdown", "pointermove", "pointerup"]) on(document, type, follow, { capture: true });
+    on(document, "pointercancel", () => { mouse.down = false; }, { capture: true });
+    for (const type of ["keydown", "keyup"]) on(document, type, (e) => { mouse.shift = e.shiftKey; }, { capture: true });
 
     let measurer = null;
     // Menú del clic derecho: el del elemento más interior con menu={...} o el de la ventana.
@@ -215,10 +362,9 @@ export function mountDom(container, view, options = {}) {
         for (let el = e.target; el && el !== root; el = el.parentElement) {
             if (el.hasAttribute && el.hasAttribute("data-menu")) { index = el.getAttribute("data-n"); break; }
         }
-        // Una app de la máquina (screen/) contesta después.
         const items = view.openMenu(index);
-        if (items instanceof Promise) { e.preventDefault(); items.then((list) => showMenu(list, e)); return; }
-        if (items.length) { e.preventDefault(); showMenu(items, e); }
+        // Un elemento con menu={...} que no da nada: lo enseña el programa a su manera.
+        if (items.length || index !== null) { e.preventDefault(); showMenu(items, e); }
     });
     const showMenu = (items, at) => {
         closeMenu();
@@ -262,6 +408,12 @@ export function mountDom(container, view, options = {}) {
         observer.observe(root);
     }
 
+    // Lo que cambió un evento se pone en la página al acabar (en window, lo último
+    // que lo oye), sin esperar al fotograma siguiente.
+    for (const type of ["keydown", "keyup", "click", "pointerdown", "pointerup", "input", "contextmenu", "paste"]) {
+        on(document.defaultView, type, () => view.flushNow?.());
+    }
+
     if (served) adopt(); else apply();
     view.resize(Math.round(root.clientWidth));
     return {
@@ -284,6 +436,8 @@ export function mountDom(container, view, options = {}) {
             const m = g.measureText(text);
             return { width: m.width, height: m.fontBoundingBoxAscent + m.fontBoundingBoxDescent };
         },
+        mouse: () => mouse,
+        copy: (text) => copyText(document, text),
         replay: motion.replay,
         destroy: (gone = false) => {
             closeMenu();

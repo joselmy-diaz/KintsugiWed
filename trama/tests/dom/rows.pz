@@ -1,0 +1,17 @@
+!# import "trama"
+// Una lista que se desplaza, con algo encima que aparece y desaparece (run_dom.js).
+var top = 0;
+var mark = true;
+function down(e) { top = top + 3; mark = !mark; }
+function App() {
+    var rows = [];
+    for (var i = top; i < top + 30; i += 1) { rows.push(<text>{"line " + i}</text>); }
+    return <ui>
+        <button id="down" onClick={down}>Down</button>
+        <column w-full>
+            {mark ? [<text>mark</text>] : []}
+            <column id="rows" w-full>{rows}</column>
+        </column>
+    </ui>;
+}
+await trama.window(App, {title: "rows"});

@@ -1,4 +1,4 @@
-// Executor de la VM de Kintsugi en JavaScript: ejecuta el mismo .kbc (v8 y v9)
+// Executor de la VM de Kintsugi en JavaScript: ejecuta el mismo .kbc (v8 a v10)
 // que kintsugiVm, con la semántica de kit/vm/src/engine/executor.c y core.c.
 //
 // - Las instrucciones corren seguidas (execute) hasta el final, un error o
@@ -13,11 +13,11 @@
 
 import {
     KDict, UserFunction, NativeFunction, Waiter, kindName, closureFunction, isCallable,
-    truthy, valuesEqual, concatText, chars, hiddenField,
+    truthy, valuesEqual, concatText, chars, charCount, compareText, hiddenField,
 } from "./values.js";
 import { loadKbc, readOperand, KbcError } from "./kbc.js";
 import { builtinMethod, pathStep, toNumber, toInt } from "./methods.js";
-import { standardPlugins } from "./plugins/index.js";
+import { registeredPlugins } from "./plugins/core.js";
 
 export const OP = Object.freeze({
     PUSH_NULL: 0x00, PUSH_OBJ: 0x01, POP: 0x03, DUP2: 0x04,
@@ -31,10 +31,12 @@ export const OP = Object.freeze({
     CALL_METHOD: 0x4d, AWAIT: 0x4e,
     // v9
     GET_INDEX_OR_NULL: 0x3a, CALL_SPREAD: 0x50, CALL_METHOD_SPREAD: 0x51,
+    // v10
+    TRY: 0x52, END_TRY: 0x53, THROW: 0x54, REST: 0x55,
 });
 
 export const VERSION = "0.1.0";
-const CALL_STACK_MAX = 256;
+const CALL_STACK_MAX = 5000;
 const NO_DEPTH = -1;
 const INT64_MAX = 9223372036854775807;
 
@@ -42,6 +44,13 @@ const INT64_MAX = 9223372036854775807;
 class Halt extends Error {}
 
 const isSafeInt = (x) => Number.isInteger(x) && Math.abs(x) <= Number.MAX_SAFE_INTEGER;
+
+// try / catch (kit/vm/src/engine/errors.c). Raised lleva el error hasta su
+// catch, cruzando el map o la función nativa en que saltó. Stopped: un throw sin
+// catch, que ya se dijo; acaba lo que se estaba ejecutando.
+class Raised { constructor(value) { this.value = value; } }
+class Stopped {}
+const TRACE_LINES = 8, NESTED_MAX = 256;
 
 /** vm_math: dos números; si no, error y null. */
 function math(vm, a, b, op) {
@@ -76,7 +85,9 @@ export function readDebugMap(map, code) {
         if (!Array.isArray(m.files) || !Array.isArray(m.lines) || m.lines.length % 3 || !Array.isArray(m.functions)) return null;
         const lines = [];
         for (let i = 0; i < m.lines.length; i += 3) lines.push([m.lines[i], m.lines[i + 1], m.lines[i + 2]]);
-        return { files: m.files.map(String), lines, functions: m.functions.filter(Array.isArray) };
+        const names = new Map();   // posición tras la llamada -> de qué se llamó
+        if (Array.isArray(m.names)) for (let i = 0; i + 1 < m.names.length; i += 2) names.set(m.names[i], String(m.names[i + 1]));
+        return { files: m.files.map(String), lines, functions: m.functions.filter(Array.isArray), names };
     } catch {
         return null;
     }
@@ -101,7 +112,7 @@ export class VM {
             if (globalThis.process?.stderr) globalThis.process.stderr.write(line + "\n");
             else console.error(line);
         });
-        this.plugins = { ...standardPlugins, ...(options.plugins || {}) };
+        this.plugins = { ...registeredPlugins, ...(options.plugins || {}) };
         this.host = options.host || {};   // lo que el anfitrión da a los plugins (red, DOM...)
         this.errors = 0;
         this.life = { ended: false };      // lo comparten las VMs de fork()
@@ -126,6 +137,10 @@ export class VM {
         this.running = false;
         this.awaitCall = false;
         this.nested = 0;
+        this.tries = [];        // los try abiertos: {depth, sp, pc}
+        this.tryBase = 0;       // los de antes son de quien llamó al plugin
+        this.inPlugin = false;  // dentro de una función nativa
+        this.active = 0;        // execute en marcha (no una espera): solo ahí hay catch
         this.stateVersion = 0;
         // exit(code): la VM se para y no vuelve a arrancar (como kvm_exit en C).
         this.exitCode = null;
@@ -144,10 +159,13 @@ export class VM {
      * .map, con el sitio delante, como LOG_ERROR en C (vm_log.h).
      */
     log(level, text) {
-        if (level === "ERROR") this.errors++;
+        if (level === "ERROR") {
+            this.raise(text);
+            this.errors++;
+        }
         if (this.debug && this.running && (level === "ERROR" || level === "WARN")) {
             const here = this.where(this.opPc);
-            if (!here.startsWith("[")) text = `${here} ${text}`;
+            if (!here.startsWith("[")) text = `${here} ${text}${level === "ERROR" ? this.traceText() : ""}`;
         }
         this.logSink(level, text);
     }
@@ -176,8 +194,78 @@ export class VM {
 
     /** Error con su sitio, como VM_ERROR: "app.pz:12: ..." o "[0042] ...". */
     error(text, pc = this.opPc) {
+        this.raise(text, pc);
+        this.report(text, pc);
+    }
+
+    report(text, pc = this.opPc) {
         this.errors++;
-        this.logSink("ERROR", `${this.where(pc)} ${text}`);
+        this.logSink("ERROR", `${this.where(pc)} ${text}${this.traceText()}`);
+    }
+
+    /** ¿Irá a un catch un error de ahora? */
+    get caught() { return this.active > 0 && this.tries.length > this.tryBase; }
+
+    /** Con un try alrededor, el error sale hacia su catch; si no, no hace nada. */
+    raise(message, pc = this.opPc) {
+        if (this.caught) throw new Raised(this.errorObject(message, pc));
+    }
+
+    /** Desde dónde se llamó, de dentro a fuera: ["app.pz:12 (in f)", ...]. */
+    callers() {
+        const places = [];
+        for (let i = this.frames.length - 1; i >= 0; i--) {
+            const back = this.frames[i].returnPc;
+            if (back > 0) places.push(this.where(back - 1).slice(0, -1));
+        }
+        return places;
+    }
+
+    traceText() {
+        if (!this.debug) return "";
+        const places = this.callers().filter((at, i, all) => at !== all[i - 1]);
+        const more = places.length > TRACE_LINES ? `\n      ... and ${places.length - TRACE_LINES} more` : "";
+        return places.slice(0, TRACE_LINES).map((at) => `\n      called from ${at}`).join("") + more;
+    }
+
+    /** {message, file, line, function, trace}: lo que recibe catch (e). */
+    errorObject(message, pc) {
+        const e = KDict.from([["message", message]]);
+        if (!this.debug) return e;
+        const here = this.where(pc).slice(0, -1), [, file, line, name] = /^(.*?):(\d+)(?: \(in (.*)\))?$/.exec(here) ?? [];
+        if (file !== undefined) { e.put("file", file); e.put("line", Number(line)); }
+        if (name) e.put("function", name);
+        e.put("trace", [here, ...this.callers().slice(0, TRACE_LINES)]);
+        return e;
+    }
+
+    /** throw v: un objeto llega igual al catch; otro valor, en {message, value}. */
+    throwValue(value, pc) {
+        const own = value instanceof KDict ? value.get("message") : null;
+        const message = typeof own === "string" ? own : concatText(value);
+        if (this.caught) {
+            if (value instanceof KDict) throw new Raised(value);
+            const e = this.errorObject(message, pc);
+            e.put("value", value);
+            throw new Raised(e);
+        }
+        this.report(`uncaught error: ${message}`, pc);
+        throw new Stopped();
+    }
+
+    /** Lleva la VM al catch de este nivel; false si es de más afuera. */
+    toCatch(error, baseDepth) {
+        const t = this.tries.length > this.tryBase ? this.tries[this.tries.length - 1] : null;
+        if (!t || (baseDepth !== NO_DEPTH && t.depth <= baseDepth)) return false;
+        while (this.frames.length > t.depth) this.leave(null);
+        this.tries.pop();
+        this.stack.length = Math.min(this.stack.length, t.sp);
+        while (this.stack.length < t.sp) this.stack.push(null);
+        this.stack.push(error.value);
+        this.pc = t.pc;
+        this.awaitCall = false;
+        this.running = true;
+        return true;
     }
 
     // ------------------------------------------------------------ plugins
@@ -240,7 +328,10 @@ export class VM {
     /** Un operando para la pila: arreglos y objetos, una copia nueva cada vez. */
     freshOperand() {
         const at = this.pc;
-        const value = this.operand();
+        let cached = this.operands[at];
+        if (cached === undefined) this.operands[at] = cached = readOperand(this.code, at);
+        this.pc = cached[1];
+        const value = cached[0];
         if (value !== null && typeof value === "object") return readOperand(this.code, at)[0];
         return value;
     }
@@ -255,7 +346,12 @@ export class VM {
     /** Los n de la cima, el primero más abajo. */
     popN(n) {
         if (n > this.stack.length) throw new Halt("stack underflow");
-        return this.stack.splice(this.stack.length - n, n);
+        if (n === 0) return [];
+        const { stack } = this;
+        if (n === 1) return [stack.pop()];
+        const from = stack.length - n, out = stack.slice(from);
+        stack.length = from;
+        return out;
     }
 
     // Argumentos de f(a, ...b): [N][mapa de bits]; los valores marcados son
@@ -302,6 +398,12 @@ export class VM {
         }
         let nlocals = this.view.getUint16(body + 1, true);
         if (nlocals < func.params) nlocals = func.params;
+        if (this.code[body + 3] === OP.REST && func.params > 0) {   // f(a, ...b): los demás, en un arreglo
+            const fixed = func.params - 1, rest = args.slice(fixed);
+            args = args.slice(0, fixed);
+            while (args.length < fixed) args.push(null);
+            args.push(rest);
+        }
         const base = this.locals.length;
         for (let i = 0; i < nlocals; i++) this.locals.push(i < func.params && i < args.length ? args[i] : null);
         if (Array.isArray(env)) {
@@ -324,6 +426,7 @@ export class VM {
         if (!f) return;
         this.stack.length = Math.min(this.stack.length, f.frameStart);
         this.locals.length = f.localsBase;
+        while (this.tries.length && this.tries[this.tries.length - 1].depth > this.frames.length) this.tries.pop();
         this.context = f.savedContext;
         this.pc = f.returnPc;
         this.push(result);
@@ -331,14 +434,17 @@ export class VM {
 
     /** Llama a una función nativa: fn(ctx, args, self). */
     callNative(func, args, self) {
-        const ctx = { vm: this, globals: this.globals };
+        const ctx = { vm: this, globals: this.globals }, inPlugin = this.inPlugin;
+        this.inPlugin = true;
         try {
             const r = func.fn(ctx, args, self);
             return r === undefined ? null : r;
         } catch (e) {
-            if (e instanceof Halt) throw e;
+            if (e instanceof Halt || e instanceof Raised || e instanceof Stopped) throw e;
             this.log("ERROR", `${func.name || "function"}: ${e?.message || e}`);
             return null;
+        } finally {
+            this.inPlugin = inPlugin;
         }
     }
 
@@ -362,10 +468,18 @@ export class VM {
             return null;
         }
         if (this.exitCode !== null) return null;   // tras exit() no se ejecuta nada más
+        if (this.nested >= NESTED_MAX) {
+            this.log("ERROR", `CALL: too many functions called from inside map, forEach... (depth ${this.nested})`);
+            return null;
+        }
         const savedPc = this.pc, savedRunning = this.running, savedOp = this.opPc;
+        // Lo que llama un plugin (o el navegador) no ve los try de fuera; un map, sí.
+        const { inPlugin, tryBase } = this, isolated = inPlugin || this.active === 0;
         const baseDepth = this.frames.length, baseSp = this.stack.length;
         if (!this.enter(func, args, savedPc)) { this.pc = savedPc; return null; }
         this.nested++;
+        if (isolated) this.tryBase = this.tries.length;
+        this.inPlugin = false;
         let result = null;
         try {
             this.running = true;
@@ -374,12 +488,20 @@ export class VM {
             }
             if (this.frames.length > baseDepth) {
                 // Con exit() la función no termina: no es un error.
-                if (this.exitCode === null) this.log("ERROR", "vm_call: the function ended with an error");
+                // Antes salen sus marcos: sus try ya no cuentan.
                 while (this.frames.length > baseDepth) this.leave(null);
+                if (this.exitCode === null) this.log("ERROR", "vm_call: the function ended with an error");
             }
             if (this.stack.length > baseSp) result = this.stack[this.stack.length - 1];
             this.stack.length = baseSp;
+        } catch (e) {
+            if (!(e instanceof Raised) && !(e instanceof Stopped)) throw e;
+            while (this.frames.length > baseDepth) this.leave(null);
+            this.stack.length = baseSp;
+            if (!isolated || e instanceof Raised) throw e;   // el map no sigue
         } finally {
+            this.tryBase = tryBase;
+            this.inPlugin = inPlugin;
             this.nested--;
             this.pc = savedPc;
             this.running = savedRunning && this.exitCode === null;
@@ -396,6 +518,7 @@ export class VM {
             pc: this.pc, stack: this.stack, locals: this.locals, frames: this.frames,
             registers: this.registers, context: this.context, nested: this.nested,
             awaitCall: this.awaitCall, opPc: this.opPc, running: this.running,
+            tries: this.tries, tryBase: this.tryBase, inPlugin: this.inPlugin, active: this.active,
         };
     }
 
@@ -403,6 +526,7 @@ export class VM {
         this.pc = s.pc; this.stack = s.stack; this.locals = s.locals; this.frames = s.frames;
         this.registers = s.registers; this.context = s.context; this.nested = s.nested;
         this.awaitCall = s.awaitCall; this.opPc = s.opPc; this.running = s.running;
+        this.tries = s.tries; this.tryBase = s.tryBase; this.inPlugin = s.inPlugin; this.active = s.active;
     }
 
     /**
@@ -419,6 +543,7 @@ export class VM {
         const outer = this.saveState();
         this.stack = []; this.locals = []; this.frames = []; this.registers = [];
         this.context = this.globals; this.nested = 0; this.awaitCall = false;
+        this.tries = []; this.tryBase = 0; this.inPlugin = false; this.active = 0;
         if (!this.enter(func, args, -1)) { this.restoreState(outer); return Promise.resolve(null); }
         const task = this.saveState();
         this.restoreState(outer);
@@ -446,12 +571,15 @@ export class VM {
             const outer = this.saveState();
             this.restoreState(task);
             this.running = true;
-            let status;
+            let status, stopped = false;
             try {
                 status = this.execute(0, budget);
             } catch (e) {
+                if (e instanceof Stopped) stopped = true;   // ya se dijo
+                else {
                 const internal = !(e instanceof Halt) && !(e instanceof KbcError) && !(e instanceof RangeError);
-                this.error((internal ? "internal error: " : "") + (e?.message || String(e)));
+                this.report((internal ? "internal error: " : "") + (e?.message || String(e)));
+                }
                 status = "halt";
             }
             if (status === "await") {
@@ -472,7 +600,7 @@ export class VM {
             }
             const finished = status === "ok" && this.frames.length === 0;
             const result = finished && this.stack.length ? this.stack[this.stack.length - 1] : null;
-            if (!finished && this.exitCode === null) this.log("ERROR", "the task ended with an error");
+            if (!finished && !stopped && this.exitCode === null) this.log("ERROR", "the task ended with an error");
             this.restoreState(outer);
             if (this.exitCode !== null) this.running = false;
             return result;
@@ -540,10 +668,11 @@ export class VM {
                 steps += budget;
                 status = this.execute(NO_DEPTH, budget);
             } catch (e) {
+                if (e instanceof Stopped) { this.running = false; return false; }
                 // Bytecode roto (lecturas fuera del código, pila vacía...): un
                 // error de la VM, nunca una excepción para quien la usa.
                 const internal = !(e instanceof Halt) && !(e instanceof KbcError) && !(e instanceof RangeError);
-                this.error((internal ? "internal error: " : "") + (e?.message || String(e)));
+                this.report((internal ? "internal error: " : "") + (e?.message || String(e)));
                 this.running = false;
                 return false;
             }
@@ -572,6 +701,22 @@ export class VM {
      * "ok" | "await" | "budget" | "halt".
      */
     execute(baseDepth, budget) {
+        const active = this.active;
+        for (;;) {
+            this.active = active + 1;
+            try {
+                return this.executeSome(baseDepth, budget);
+            } catch (e) {
+                if (!(e instanceof Raised) || !this.toCatch(e, baseDepth)) throw e;
+                // Cada captura gasta: while (true) { try {...} } deja correr a los demás.
+                if ((budget -= 1000) <= 0) return "budget";
+            } finally {
+                this.active = active;
+            }
+        }
+    }
+
+    executeSome(baseDepth, budget) {
         const code = this.code;
         while (this.running) {
             if (this.pc >= code.length) { this.running = false; return "ok"; }
@@ -579,16 +724,18 @@ export class VM {
             if (--budget < 0) return "budget";
             const opPc = this.opPc = this.pc;
             const op = code[this.pc++];
+            // Números literales y no OP.X: con constantes V8 hace un salto por
+            // tabla; con OP.X compara uno a uno (los números son los de OP).
             switch (op) {
-                case OP.PUSH_NULL: this.push(null); break;
-                case OP.PUSH_OBJ: this.push(this.freshOperand()); break;
-                case OP.POP: this.pop(); break;
-                case OP.DUP2: {
+                case 0x00: /* PUSH_NULL */ this.stack.push(null); break;
+                case 0x01: /* PUSH_OBJ */ this.push(this.freshOperand()); break;
+                case 0x03: /* POP */ this.pop(); break;
+                case 0x04: /* DUP2 */ {
                     const b = this.pop(), a = this.pop();
                     this.stack.push(a, b, a, b);
                     break;
                 }
-                case OP.ADD: {
+                case 0x10: /* ADD */ {
                     const b = this.pop(), a = this.pop();
                     if (typeof a === "number" && typeof b === "number") this.push(a + b);
                     else if (Array.isArray(a) && Array.isArray(b)) this.push(a.concat(b));
@@ -597,18 +744,18 @@ export class VM {
                     else this.push(math(this, a, b, OP.ADD));
                     break;
                 }
-                case OP.SUB: case OP.MUL: case OP.DIV: {
+                case 0x11: case 0x12: case 0x13: /* SUB, MUL, DIV */ {
                     const b = this.pop(), a = this.pop();
                     this.push(a === null || b === null ? null : math(this, a, b, op));
                     break;
                 }
-                case OP.MOD: {
+                case 0x14: /* MOD */ {
                     const b = this.pop(), a = this.pop();
                     if (a === null || b === null) { this.push(null); break; }
                     const ints = isSafeInt(a) && isSafeInt(b);
                     const x = ints ? a : toNumber(a), y = ints ? b : toNumber(b);
                     if (y === 0) {
-                        this.error("MOD: Division by zero", opPc);
+                        this.error("Division by zero", opPc);
                         this.running = false;
                         return "halt";
                     }
@@ -616,31 +763,32 @@ export class VM {
                     else { const r = x % y; this.push(Object.is(r, -0) ? 0 : r); }
                     break;
                 }
-                case OP.NEG: {
+                case 0x15: /* NEG */ {
                     const a = this.pop();
                     this.push(a === null ? null : typeof a === "number" ? (a === 0 ? 0 : -a) : -toNumber(a));
                     break;
                 }
-                case OP.NOT: this.push(!truthy(this.pop())); break;
-                case OP.EQ: case OP.NEQ: {
+                case 0x16: /* NOT */ this.push(!truthy(this.pop())); break;
+                case 0x17: case 0x18: /* EQ, NEQ */ {
                     const b = this.pop(), a = this.pop();
                     const eq = a === null || b === null ? a === null && b === null : valuesEqual(a, b);
                     this.push(op === OP.EQ ? eq : !eq);
                     break;
                 }
-                case OP.LT: case OP.GT: case OP.LTE: case OP.GTE: {
+                case 0x19: case 0x1a: case 0x1b: case 0x1c: /* LT, GT, LTE, GTE */ {
                     const b = this.pop(), a = this.pop();
                     if (a === null || b === null) { this.push(false); break; }
-                    const x = toNumber(a), y = toNumber(b);
+                    const text = typeof a === "string" && typeof b === "string";
+                    const x = text ? compareText(a, b) : toNumber(a), y = text ? 0 : toNumber(b);
                     this.push(op === OP.LT ? x < y : op === OP.GT ? x > y : op === OP.LTE ? x <= y : x >= y);
                     break;
                 }
-                case OP.LOAD_R: this.registers[this.u8()] = this.pop(); break;
-                case OP.PUSH_R: { const v = this.registers[this.u8()]; this.push(v === undefined ? null : v); break; }
-                case OP.MOV_R: { const rd = this.u8(), rs = this.u8(); this.registers[rd] = this.registers[rs] ?? null; break; }
-                case OP.CLEAR_R: this.registers[this.u8()] = null; break;
-                case OP.LOAD_VAR: this.loadVar(opPc); break;
-                case OP.STORE_VAR: {
+                case 0x20: /* LOAD_R */ this.registers[this.u8()] = this.pop(); break;
+                case 0x21: /* PUSH_R */ { const v = this.registers[this.u8()]; this.push(v === undefined ? null : v); break; }
+                case 0x22: /* MOV_R */ { const rd = this.u8(), rs = this.u8(); this.registers[rd] = this.registers[rs] ?? null; break; }
+                case 0x23: /* CLEAR_R */ this.registers[this.u8()] = null; break;
+                case 0x30: /* LOAD_VAR */ this.loadVar(opPc); break;
+                case 0x31: /* STORE_VAR */ {
                     const key = this.operand();
                     const name = typeof key === "string" ? key : "";
                     const value = this.pop();
@@ -654,20 +802,20 @@ export class VM {
                     if (target === this.globals) this.stateVersion++;
                     break;
                 }
-                case OP.DECL_VAR: {
+                case 0x34: /* DECL_VAR */ {
                     const key = this.operand();
                     const value = this.pop();
                     this.scope().put(typeof key === "string" ? key : "", value);
                     if (this.context === this.globals) this.stateVersion++;
                     break;
                 }
-                case OP.MAKE_ARRAY: {
+                case 0x32: /* MAKE_ARRAY */ {
                     const count = this.u8();
                     const items = this.popN(count);
                     this.push(items.filter((x) => x !== null));
                     break;
                 }
-                case OP.MAKE_OBJECT: {
+                case 0x35: /* MAKE_OBJECT */ {
                     const count = this.u8();
                     const pairs = this.popN(2 * count);
                     const object = new KDict("tree");
@@ -678,7 +826,7 @@ export class VM {
                     this.push(object);
                     break;
                 }
-                case OP.SET_ITEM: {
+                case 0x36: /* SET_ITEM */ {
                     const value = this.pop(), key = this.pop(), container = this.pop();
                     if (Array.isArray(container) && typeof key === "number") {
                         const index = toInt(key), size = container.length;
@@ -695,13 +843,17 @@ export class VM {
                     this.stateVersion++;
                     break;
                 }
-                case OP.GET_INDEX: case OP.GET_INDEX_OR_NULL: {
+                case 0x33: case 0x3a: /* GET_INDEX, GET_INDEX_OR_NULL */ {
                     const index = this.pop(), array = this.pop();
                     let element = null;
                     if (array === null || index === null) {
                         this.error(`cannot read ${array === null ? "[ ] of null" : "an item with a null index"}`, opPc);
                     } else if (array instanceof KDict && typeof index === "string") {
                         element = hiddenField(array, index) ? null : array.get(index);
+                    } else if (typeof array === "string" && typeof index === "number") {
+                        const i = toInt(index);   // "año"[1]: el carácter
+                        element = i < 0 ? null : chars(array)[i] ?? null;
+                        if (element === null && op === OP.GET_INDEX) this.error(`index ${i} is outside the text (it has ${charCount(array)} characters)`, opPc);
                     } else if (!Array.isArray(array)) {
                         this.error(`cannot use [ ] on ${kindName(array)}`, opPc);
                     } else {
@@ -716,14 +868,14 @@ export class VM {
                     this.push(element);
                     break;
                 }
-                case OP.LOAD_LOCAL: {
+                case 0x37: /* LOAD_LOCAL */ {
                     const idx = this.u16();
                     const slot = this.localSlot(idx);
                     if (slot < 0) { this.error(`LOAD_LOCAL ${idx}: no local in this scope`, opPc); this.running = false; return "halt"; }
                     this.push(this.locals[slot]);
                     break;
                 }
-                case OP.STORE_LOCAL: {
+                case 0x38: /* STORE_LOCAL */ {
                     const idx = this.u16();
                     const slot = this.localSlot(idx);
                     const value = this.pop();
@@ -731,7 +883,7 @@ export class VM {
                     this.locals[slot] = value;
                     break;
                 }
-                case OP.FOR: case OP.FOR_LOCAL: {
+                case 0x40: case 0x39: /* FOR, FOR_LOCAL */ {
                     let name = null, slot = -1;
                     if (op === OP.FOR) name = this.operand();
                     else slot = this.localSlot(this.u16());
@@ -753,9 +905,16 @@ export class VM {
                     }
                     break;
                 }
-                case OP.NOP: break;
-                case OP.ENTER: this.pc += 2; break;
-                case OP.FUNCTIONS: {
+                case 0x4a: case 0x55: /* NOP, REST */ break;
+                case 0x52: /* TRY */ {
+                    const off = this.i32();
+                    this.tries.push({ depth: this.frames.length, sp: this.stack.length, pc: this.pc + off });
+                    break;
+                }
+                case 0x53: /* END_TRY */ if (this.tries.length > this.tryBase) this.tries.pop(); break;
+                case 0x54: /* THROW */ this.throwValue(this.pop(), opPc); break;
+                case 0x47: /* ENTER */ this.pc += 2; break;
+                case 0x48: /* FUNCTIONS */ {
                     const count = this.u16();
                     const table = [];
                     for (let i = 0; i < count; i++) {
@@ -770,13 +929,13 @@ export class VM {
                     }
                     break;
                 }
-                case OP.LOAD_FN: {
+                case 0x49: /* LOAD_FN */ {
                     const idx = this.u16();
                     if (idx >= this.functions.length) { this.error(`LOAD_FN ${idx}: there is no such function`, opPc); this.running = false; return "halt"; }
                     this.push(this.functions[idx]);
                     break;
                 }
-                case OP.ITER: {
+                case 0x46: /* ITER */ {
                     const value = this.pop();
                     if (Array.isArray(value)) { this.push(value); break; }
                     let items = [];
@@ -787,31 +946,31 @@ export class VM {
                     this.push(items);
                     break;
                 }
-                case OP.JMP: { const off = this.i32(); this.pc += off; break; }
-                case OP.JZ: { const off = this.i32(); if (!truthy(this.pop())) this.pc += off; break; }
+                case 0x41: /* JMP */ { const off = this.i32(); this.pc += off; break; }
+                case 0x42: /* JZ */ { const off = this.i32(); if (!truthy(this.pop())) this.pc += off; break; }
                 // a && b / a || b (v8): si a decide, salta y queda; si no, se saca.
-                case OP.JZ_KEEP: case OP.JNZ_KEEP: {
+                case 0x43: case 0x4f: /* JZ_KEEP, JNZ_KEEP */ {
                     const off = this.i32();
                     if (this.stack.length === 0) throw new Halt("JZ_KEEP: empty stack");
                     if (truthy(this.stack[this.stack.length - 1]) === (op === OP.JNZ_KEEP)) this.pc += off;
                     else this.pop();
                     break;
                 }
-                case OP.RETURN: {
+                case 0x44: /* RETURN */ {
                     const result = this.pop();
                     if (this.frames.length === 0) { this.running = false; return "ok"; }
                     this.leave(result);
                     if (baseDepth !== NO_DEPTH && this.frames.length <= baseDepth) return "ok";
                     break;
                 }
-                case OP.CALL: case OP.CALL_SPREAD: {
+                case 0x45: case 0x50: /* CALL, CALL_SPREAD */ {
                     const args = op === OP.CALL ? this.popN(this.u8()) : this.popSpread();
                     const func = this.pop();
                     const status = this.doCall(func, args, baseDepth);
                     if (status) return status;
                     break;
                 }
-                case OP.CALL_METHOD: case OP.CALL_METHOD_SPREAD: {
+                case 0x4d: case 0x51: /* CALL_METHOD, CALL_METHOD_SPREAD */ {
                     const name = this.operand();
                     if (typeof name !== "string") throw new Halt("CALL_METHOD: bad method name");
                     const args = op === OP.CALL_METHOD ? this.popN(this.u8()) : this.popSpread();
@@ -826,14 +985,17 @@ export class VM {
                         if (found) { this.push(result); break; }
                     }
                     if (func === null && !(self instanceof KDict)) {
-                        this.error(`${kindName(self)} has no method '${name}'`, opPc);
+                        const what = this.debug?.names.get(this.pc), kind = kindName(self);
+                        this.error(!what ? `${kind} has no method '${name}'` : self === null
+                            ? `'${what}' is null, so it has no method '${name}' (check where '${what}' got its value)`
+                            : `'${what}' is ${/^[aeiou]/.test(kind) ? "an" : "a"} ${kind}, which has no method '${name}'`, opPc);
                         this.undefinedAt = this.where(opPc);
                     }
                     const status = this.doCall(func, args, baseDepth);
                     if (status) return status;
                     break;
                 }
-                case OP.CLOSURE: {
+                case 0x4b: /* CLOSURE */ {
                     const idx = this.u16(), count = this.u8();
                     const slots = [];
                     for (let i = 0; i < count; i++) slots.push(this.u16());
@@ -847,12 +1009,12 @@ export class VM {
                     this.push(closure);
                     break;
                 }
-                case OP.LOAD_CALLEE: {
+                case 0x4c: /* LOAD_CALLEE */ {
                     const f = this.frames[this.frames.length - 1];
                     this.push(f ? f.callee : null);
                     break;
                 }
-                case OP.AWAIT: {
+                case 0x4e: /* AWAIT */ {
                     if (this.stack.length === 0) throw new Halt("AWAIT: empty stack");
                     const w = this.stack[this.stack.length - 1];
                     if (!(w instanceof Waiter)) break;
@@ -909,7 +1071,10 @@ export class VM {
 
     /** OP_LOAD_VAR: ruta [nombre, campo...] o [true, campo...] desde la pila. */
     loadVar(opPc) {
-        const path = this.operand();
+        let cached = this.operands[this.pc];
+        if (cached === undefined) this.operands[this.pc] = cached = readOperand(this.code, this.pc);
+        const path = cached[0];
+        this.pc = cached[1];
         if (!Array.isArray(path)) throw new Halt("LOAD_VAR: the path is not an array");
         const n = path.length;
         const fromStack = n > 0 && path[0] === true;
@@ -919,14 +1084,13 @@ export class VM {
             this.push(current);
             return;
         }
-        const origins = [this.context];
-        if (this.context !== this.globals) origins.push(this.globals);
-        origins.push(this.root);
-        const key = n > 0 && typeof path[0] === "string" ? path[0] : "";
+        const { context, globals, root } = this, key = n > 0 && typeof path[0] === "string" ? path[0] : "";
         for (let attempt = 0; attempt < 2; attempt++) {
-            for (const origin of origins) {
-                if (!(origin instanceof KDict) || !origin.has(key)) continue;
-                let current = origin.get(key);
+            for (let from = 0; from < 3; from++) {
+                const origin = from === 0 ? context : from === 1 ? globals : root;
+                if (!(origin instanceof KDict)) continue;
+                let current = origin.map.get(key);
+                if (current === undefined) { if (!origin.map.has(key)) continue; current = null; }
                 for (let i = 1; i < n && current !== null; i++) current = pathStep(current, path[i]);
                 this.push(current);
                 return;

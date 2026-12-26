@@ -109,12 +109,6 @@ export class KEntry {
 
 // ---------------------------------------------------------------- tipos
 
-export const isNumber = (v) => typeof v === "number";
-export const isInt = (v) => typeof v === "number" && Number.isInteger(v);
-export const isString = (v) => typeof v === "string";
-export const isArray = Array.isArray;
-export const isDict = (v) => v instanceof KDict;
-
 export function kindName(v) {
     if (v === null || v === undefined) return "null";
     if (typeof v === "boolean") return "bool";

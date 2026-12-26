@@ -1,13 +1,13 @@
-// Plugins que trae la VM web. Otros (trama, fs del navegador) los añade el
-// anfitrión con new VM({plugins: {...}}). daemon va siempre: sin
-// daemon.connect se porta como el de C sin demonio (avisa y da null).
+// Todos los plugins de la VM web, para Node y las pruebas: los de siempre (core.js)
+// y los opcionales, ya cargados. Otros (trama, fs del navegador) los añade el
+// anfitrión con new VM({plugins: {...}}). Una página no importa este archivo: baja
+// los opcionales que nombra el programa (pluginsNamed en core.js).
 
-import console from "./console.js";
-import math from "./math.js";
-import main from "./main.js";
-import vm from "./vm.js";
-import daemon from "./daemon.js";
+import { registeredPlugins } from "./core.js";
 import parallel from "./parallel.js";
 import http from "./http.js";
+import pick from "./pick.js";
 
-export const standardPlugins = { console, math, main, vm, daemon, parallel, http };
+Object.assign(registeredPlugins, { parallel, http, pick });
+
+export const standardPlugins = registeredPlugins;

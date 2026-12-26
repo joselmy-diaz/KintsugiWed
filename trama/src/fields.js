@@ -2,6 +2,7 @@
 // onSubmit, las flechas de un número y el tabulador en un <textarea>.
 
 import { acceptInput, formatInput, inputSpec, isNumeric, stepInput } from "./input_type.js";
+import { getAttribute } from "./markup.js";
 
 const isText = (el) => Boolean(el?.classList?.contains("i"));
 export const isField = (el) => isText(el) || Boolean(el?.classList?.contains("kb") || el?.classList?.contains("kr"));
@@ -64,4 +65,22 @@ export function listenFields(root, view, on, report) {
         el.tramaText = el.value;
         store(el, el.value);
     });
+}
+
+/**
+ * Tras cada cambio del DOM, cada campo enseña lo que guarda su variable, también
+ * si su HTML no cambió (un onChange que rechaza lo escrito). Mientras se escribe
+ * manda el campo («3.» en un número que guarda 3), salvo que el programa cambie
+ * la variable a otra cosa.
+ */
+export function syncFields(root, view) {
+    const focused = root.ownerDocument.activeElement;
+    for (const el of root.querySelectorAll("input[data-n],textarea[data-n]")) {
+        const node = view.nodes[Number(el.getAttribute("data-n"))];
+        const binding = node ? getAttribute(node, "bind") : null;
+        if (binding === null) continue;
+        const value = view.bindValue(binding) ?? "";
+        if (el.type === "checkbox") el.checked = value === "true";
+        else if (!(el === focused && value === el.tramaStored) && el.value !== value) el.value = value;
+    }
 }

@@ -1,0 +1,16 @@
+!# import "trama"
+// La rueda sobre una zona que cambia de id con «bump» (run_dom.js).
+var turns = 0;
+var k = 0;
+function turn(e) { turns = turns + 1; }
+function bump(e) { k = k + 1; }
+function App() {
+    return <ui>
+        <column w-full h-full>
+            <text id="turns">{turns}</text>
+            <button id="bump" onClick={bump}>Bump</button>
+            <column id={"area" + k} w-full h-full onwheel={turn}><text>area</text></column>
+        </column>
+    </ui>;
+}
+await trama.window(App, {title: "wheel"});

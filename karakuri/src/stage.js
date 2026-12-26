@@ -1,6 +1,5 @@
 // El escenario de un juego en la página: el <canvas> debajo de la interfaz, el
-// teclado y el ratón (o el dedo). Lo usan el juego que corre aquí (index.js) y el que
-// corre en la máquina del servidor (remote.js).
+// teclado y el ratón (o el dedo).
 
 import { keyName } from "../../trama/src/keys.js";
 import { createPainter } from "./batch.js";

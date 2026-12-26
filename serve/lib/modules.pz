@@ -1,0 +1,203 @@
+// Los módulos de los programas (!# connect "./photos.pz"): corren en este equipo, con tu
+// usuario, en un proceso que solo ve las carpetas que aceptaste (kintsugictl module). Uno
+// por módulo, que comparten todas las páginas; se arranca con la primera llamada y otra vez
+// si cambia uno de sus archivos.
+!# export of, missing, refuses, call, stop
+!# import "http"
+!# import "process"
+!# import "./programs.pz" in Programs
+!# import "./saved.pz" in Saved
+
+var NOT_ALLOWED = 3;     // con el que sale kintsugictl module serve
+var START_TIME = 15;
+var CALL_TIME = 30;
+var BEGIN = "{\"name\":\"";
+
+var known = {};          // por programa: ver of
+var running = {};        // por módulo: {process: {process, lost}, mark, version, asked, ended, asking, changing}
+
+// Los caracteres de control: en una llamada, que va en una línea, no puede haber ninguno.
+var CONTROL = [];
+for (var i = 0; i < 32; i += 1) { CONTROL.push(from_json("\"\\u00" + (i < 16 ? "0" : "1") + "0123456789abcdef"[i % 16] + "\"")); }
+
+// ---------------------------------------------------------------- lo que dice kintsugictl
+
+// Líneas "CLAVE VALOR"; cada módulo empieza en su "module NOMBRE".
+function parse(text) {
+    var list = [], m = null;
+    for (line in text.split("\n")) {
+        var space = line.indexOf(" ");
+        if (space < 1) { continue; }
+        var key = line.slice(0, space), value = line.slice(space + 1);
+        if (key == "module") {
+            m = {name: value, path: "", accepted: false, computer: false, read: [], write: [], sources: [], error: ""};
+            list.push(m);
+        } else if (m == null) { continue; }
+        else if (key == "path" || key == "error") { m[key] = value; }
+        else if (key == "computer") { m.computer = true; }
+        else if (key == "accepted") { m.accepted = value == "yes"; }
+        else if (key == "read") { m.read.push(value); }
+        else if (key == "write") { m.write.push(value); }
+        else if (key == "source") { m.sources.push(value); }
+    }
+    return list;
+}
+
+// Dónde guarda kintsugictl lo que se aceptó.
+function store() { return (env("XDG_CONFIG_HOME") || (env("HOME") ?? "") + "/.config") + "/kintsugi/modules.json"; }
+
+// Los de un programa ya compilado: [{name, path, accepted, computer, read, write, sources,
+// error}], o {error} si no se pudo saber. Se guarda mientras no cambien lo compilado, los
+// módulos ni lo aceptado; dos a la vez, una sola orden. `ahead`: solo para tenerlo listo; no
+// se pueden llamar hasta que se abra su página.
+function of(p, ahead = false) {
+    if (known[p.file] == null) { known[p.file] = {busy: false, stamp: null, opened: false}; }
+    var k = known[p.file];
+    if (!ahead) { k.opened = true; }
+    while (k.busy) { await wait(0.01); }
+    var code = Programs.code(p, false) ?? "";   // cambia cada vez que se compila
+    if (k.code == code && same(k)) { return k.list; }
+    // `from`: el programa del que se dijo. Si es permitido o no lo vuelve a mirar kintsugictl
+    // al arrancar el módulo: aquí solo decide qué página se enseña.
+    var from = Programs.compiled(p), saved = from == null ? null : Saved.recall("modules", p.file, []);
+    if (saved != null && saved.data.from == from) {
+        k.list = saved.data.list;
+        k.code = code;
+        k.files = saved.files;
+        k.stamp = saved.stamp;
+        return k.list;
+    }
+    k.busy = true;
+    k.stamp = null;
+    var began = time(), r = null, list = [];
+    try { r = await Programs.tool(["module", "of", p.file]); } catch (e) { r = {ok: false, said: e.message}; }
+    if (r.ok) {
+        list = parse(r.output);
+        k.list = list;
+        k.code = code;
+        k.files = [store()];
+        for (m in list) { k.files.push(m.path, ...m.sources); }
+        if (!list.some(m => m.error != "")) { k.stamp = Programs.settled(k.files, began); }
+        if (from != null) { Saved.keep("modules", p.file, k.files, k.stamp, {from: from, list: list}, []); }
+    }
+    k.busy = false;
+    return r.ok ? list : {error: r.said || "kintsugictl module does not work: is it up to date?"};
+}
+
+function same(k) { return k.stamp != null && k.stamp == Programs.stamp(k.files); }
+
+// 'ruta' para la shell.
+function quoted(path) { return "'" + path.replaceAll("'", "'\\''") + "'"; }
+
+// Lo que hay que permitir antes de abrir la página: [{title, text}], sin HTML. `computer`:
+// si la sesión puede usar los que no tienen límites.
+function missing(list, computer) {
+    var out = [];
+    for (m in list) {
+        if (m.computer && !computer) {
+            out.push({title: "It uses this computer", text: "The module " + m.name + " can do whatever you can on this computer. This session cannot use it: start kintsugi-web with --computer, or allow it in Kintsugi Settings, Web sessions."});
+        }
+        if (m.error != "") {
+            out.push({title: "A module cannot run", text: m.error});
+        } else if (!m.accepted) {
+            var wants = m.computer ? "  everything       files, programs and settings: whatever you can do\n" : "";
+            for (f in m.read) { wants += "  read             " + f + "\n"; }
+            for (f in m.write) { wants += "  read and change  " + f + "\n"; }
+            out.push({title: "It needs your permission", text: "The module " + m.name + " wants to use, on this computer and as you:\n" + wants +
+                "\nIf you agree, run this in a terminal and reload the page:\n  kintsugictl module allow " + quoted(m.path)});
+        }
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------- la llamada
+
+function failed(status, error) { return {status: status, body: to_json({error: error})}; }
+
+// El módulo de ese nombre como está ahora: {m}, o {no} con la respuesta si no se puede usar.
+function look_up(p, name, session) {
+    var k = known[p.file ?? ""];
+    var list = k?.opened ? k.list : null;   // lo dice abrir su página: sin eso, no conecta ninguno
+    if (list != null && !same(k)) { list = await of(p); }
+    if (list?.error) { return {no: failed(200, "the module did not start: reload the page to see why")}; }
+    var m = (list ?? []).find(m => m.name == name);
+    if (m == null || m.path == "") { return {no: failed(404, "the program does not connect that module")}; }
+    if (m.computer && session.allow.apps != true) { return {no: failed(403, "this session cannot use this computer")}; }
+    return {m: m};
+}
+
+// Lo que se puede decir sin leer la llamada: {status, body}, o null si puede seguir.
+function refuses(p, name, session) { return (await look_up(p, name, session)).no; }
+
+// Da null, o por qué no arrancó.
+function begin(it, m) {
+    it.mark = "@" + http.token(12) + ":";
+    it.process = {lost: false, process: process.start([Programs.kintsugictl(), "module", "serve", m.path, "--mark", it.mark],
+        {env: {NO_COLOR: "1"}, drop: Programs.SECRETS, errors: "inherit"})};
+    if (await process.ask(it.process.process, null, {mark: it.mark, timeout: START_TIME}) != null) { return null; }
+    var end = await drop(it, it.process);
+    return end?.code == NOT_ALLOWED ? "the module is not allowed yet: reload the page to see how"
+                                    : "the module did not start: see the terminal of kintsugi-web";
+}
+
+// {answer}, el JSON que da el módulo, o {problem}. Las que llegan a la vez van al mismo
+// proceso, que las atiende en orden (process.ask las pone en cola). Solo se espera para
+// arrancarlo, o para cambiarlo por otro cuando acaben las que ya tiene.
+function talk(it, m, body) {
+    while (true) {
+        while (it.changing) { await wait(0.002); }
+        var version = Programs.stamp(m.sources);
+        if (it.process != null && it.version == version && !it.process.lost && process.alive(it.process.process)) { break; }
+        it.changing = true;
+        while (it.asking > 0) { await wait(0.002); }
+        var problem = null;
+        try {
+            if (it.process != null) { await drop(it, it.process); }
+            it.version = version;
+            problem = await begin(it, m);
+        } catch (e) { problem = e.message; }
+        it.changing = false;
+        if (problem != null) { return {problem: problem}; }
+    }
+    var mine = it.process, turn = it.asked, answer = null;
+    it.asked += 1;
+    it.asking += 1;
+    try { answer = await process.ask(mine.process, body, {mark: it.mark, timeout: CALL_TIME}); } catch (e) { }
+    // Sin respuesta, process.ask la da por perdida a ella y a las de detrás, que no llegaron a
+    // mandarse. Cuál es cuál se sabe cuando han vuelto todas las de delante.
+    if (answer == null) { while (it.ended < turn) { await wait(0.002); } }
+    it.ended += 1;
+    it.asking -= 1;
+    if (answer != null) { return {answer: answer}; }
+    if (mine.lost) { return await talk(it, m, body); }   // la perdida fue otra: esta, al proceso nuevo
+    mine.lost = true;
+    if (it.process == mine) { await drop(it, mine); }
+    return {problem: "the module stopped or took too long"};
+}
+function drop(it, old) {
+    it.process = null;
+    var end = await process.stop(old.process);
+    process.close(old.process);
+    return end;
+}
+
+// Una llamada de la página, {"name", "args"} como la escribe vm/src/plugins/daemon.js; lo
+// de dentro lo mira el módulo. Da {status, body}.
+function call(p, name, body, session) {
+    var found = await look_up(p, name, session);
+    if (found.no != null) { return found.no; }
+    var m = found.m;
+    if (!body.startsWith(BEGIN) || !body.endsWith("}") || CONTROL.some(c => body.includes(c))) { return failed(400, "bad call"); }
+    if (!m.accepted && m.error == "") { return failed(200, "the module is not allowed yet: reload the page to see how"); }
+    if (running[m.path] == null) { running[m.path] = {process: null, asked: 0, ended: 0, asking: 0, changing: false}; }
+    var r = null;
+    try { r = await talk(running[m.path], m, body); } catch (e) { r = {problem: e.message}; }
+    return r.problem == null ? {status: 200, body: r.answer} : failed(200, r.problem);
+}
+
+// Al acabar el servidor: que cada uno termine y borre lo suyo.
+function stop() {
+    for (it in running.values()) {
+        if (it.process != null) { await drop(it, it.process); }
+    }
+}

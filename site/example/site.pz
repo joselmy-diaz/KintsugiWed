@@ -1,5 +1,5 @@
 // Una página web entera en Kintsugi:
-//   node bin/kintsugi-web.js --site site/example/site.pz
+//   kintsugi-web --site site/example/site.pz
 !# import "fs"
 !# export site
 

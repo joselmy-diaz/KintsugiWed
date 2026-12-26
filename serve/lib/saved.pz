@@ -1,0 +1,79 @@
+// Lo que cuesta calcular (un programa compilado, qué módulos conecta), guardado para la
+// próxima vez que arranque el servidor. Vale mientras sigan igual los archivos de los que
+// salió, el compilador y el entorno; si algo no cuadra es como si no estuviera.
+//   NOMBRE.json      {format, file, tool, files, stamp, data, copies: [{name, size}]}
+//   NOMBRE.ALAZAR.N  los archivos que lo acompañan, que no se cambian: se ponen otros
+// Va con los datos y no en ~/.cache: de aquí sale código que se ejecuta con tus permisos, y
+// quien puede escribir en esta carpeta ya puede cambiar el de las apps, que está al lado.
+!# export begin, keep, recall
+!# import "fs"
+!# import "http"
+
+var FORMAT = 1;           // otro si cambia lo que se guarda
+var folder = null;        // null: no se guarda nada
+var tool = "";
+var stamp_of = null;
+
+// at: la carpeta. files: los del compilador; settings: el texto de su entorno. stamp:
+// Programs.stamp (importarlo de allí sería un círculo).
+function begin(at, files, settings, stamp) {
+    stamp_of = stamp;
+    tool = files.join(":") + "|" + stamp(files) + "|" + settings;
+    // Con otra biblioteca u otro kintsugictl por partes, no se sabe de qué archivos sale.
+    folder = env("KINTSUGI_LIB") || env("KINTSUGI_CTL_DIR") || files.some(f => !fs.exists(f)) ? null : at;
+}
+
+// El final de la ruta, para reconocerlo a mano: si dos coinciden, `file` dice de cuál es.
+function base(kind, file) { return folder + "/" + kind + "-" + http.escape(file).replaceAll("/", "%2F").slice(-150); }
+
+// Lo guardado con ese nombre, menos lo de `id`. Por el nombre y no por lo que diga el
+// registro: puede estar dañado.
+function drop(name, id) {
+    var start = name.split("/").at(-1) + ".";
+    for (f in fs.list(folder) ?? []) {
+        if (f.name.startsWith(start) && !(id && f.name.startsWith(start + id + "."))) { fs.remove(f.path); }
+    }
+}
+
+// Los de programas que ya no existen.
+function tidy() {
+    for (f in fs.list(folder) ?? []) {
+        if (!f.name.endsWith(".json")) { continue; }
+        var file = fs.json(f.path)?.file;
+        if (file == null || !fs.exists(file)) { drop(f.path.slice(0, -5), null); }
+    }
+}
+
+// `stamp` es la de `files` cuando se leyeron; `copies`, las rutas de lo que se copia.
+function keep(kind, file, files, stamp, data, copies) {
+    if (folder == null || stamp == null || !fs.mkdir(folder)) { return; }
+    tidy();
+    var name = base(kind, file), id = http.token(9), saved = [], good = true;
+    for (i, path in copies) {
+        var to = name + "." + id + "." + i, size = fs.info(path)?.size;
+        good = good && fs.write(to, "", {mode: 384}) && fs.copy(path, to) && fs.info(to)?.size == size;
+        saved.push({name: to.split("/").at(-1), size: size});
+    }
+    var record = {format: FORMAT, file: file, tool: tool, files: files, stamp: stamp, data: data, copies: saved};
+    // Lo último, y de una vez: nadie ve uno a medias.
+    if (good && fs.write(name + "." + id + ".new", record, {mode: 384})) {
+        drop(name, id);
+        if (fs.rename(name + "." + id + ".new", name + ".json")) { return; }
+    }
+    fs.remove(name + "." + id + ".new");
+    for (c in saved) { fs.remove(folder + "/" + c.name); }
+}
+
+// {files, stamp, data}, con sus archivos copiados a `into`; o null si ya no vale.
+function recall(kind, file, into) {
+    var r = folder == null ? null : fs.json(base(kind, file) + ".json");
+    if (r?.format != FORMAT || r.file != file || r.tool != tool || type(r.files) != "array" || r.stamp != stamp_of(r.files)) { return null; }
+    if ((r.copies ?? []).length != into.length) { return null; }
+    for (i, c in r.copies) {
+        if (c.name.includes("/") || !fs.copy(folder + "/" + c.name, into[i]) || fs.info(into[i])?.size != c.size) {
+            for (path in into) { fs.remove(path); }
+            return null;
+        }
+    }
+    return {files: r.files, stamp: r.stamp, data: r.data};
+}

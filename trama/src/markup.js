@@ -9,14 +9,15 @@
 import { formatG, formatF, parseFloatText, parseUnsigned } from "./format.js";
 import { Theme, shadowPreset } from "./theme.js";
 import { inputError } from "./input_type.js";
+import { Recent } from "./recent.js";
 
 export const MAX_ATTRIBUTES = 32;
 export const MAX_NODE_ATTRIBUTES = 40;
 export const MAX_NODES = 60000;
 export const MAX_NAME_LENGTH = 32;
 export const MAX_VALUE_LENGTH = 1024;
-export const CONTEXT_VALUE_LENGTH = 256;
-export const TRANSITION_DEFAULT_MS = 150;
+/** Lo que cabe en un atributo: más, si es una imagen dentro del propio src. */
+export const maxValueLength = (name, value) => (name === "src" && value.startsWith("data:image/") ? 8 << 20 : MAX_VALUE_LENGTH);
 export const TRANSITION_MAX_MS = 60000;
 
 /** Error del documento (markup_set_error): mensaje y línea. */
@@ -69,6 +70,9 @@ export const stateProperty = (name) => STATE_PROPERTIES.includes(name);
 /** El valor que vale con ese ancho de ventana (sm:, md:...). */
 export function attributeAtWidth(node, name, width) {
     let value = getAttribute(node, name), selected = 0;
+    // Casi ninguno lleva sm: ni md:; se mira una vez, al dibujar (sus atributos ya no cambian).
+    node.wide ??= node.attrs.some((a) => a.name.includes(":") && !attributeState(a.name));
+    if (!node.wide) return value;
     for (const a of node.attrs) {
         if (!a.name.includes(":") || attributeState(a.name)) continue;
         const variant = attributeVariant(a.name);
@@ -582,7 +586,9 @@ export class MarkupDocument {
     }
 }
 
-const byteLength = (s) => new TextEncoder().encode(s).length;
+const encoder = new TextEncoder();
+/** ¿Ocupa `max` bytes o más? Se pregunta por cada atributo de cada dibujo: solo se cuentan si hace falta. */
+const tooLong = (s, max) => s.length >= max || (s.length * 3 >= max && encoder.encode(s).length >= max);
 
 /** markup_make_text: null si solo son espacios. */
 export function makeText(doc, text, line) {
@@ -591,16 +597,54 @@ export function makeText(doc, text, line) {
     return { type: "text", text, line };
 }
 
+// Los atributos de casi todos los elementos son los del dibujo anterior: lo que
+// salió de ellos (node.known: {id, attrs, valid}) se guarda y no se repite ni la
+// expansión ni la validación. Lo que cambia en cada dibujo sin que importe aquí (el
+// número de una función, el campo de un bind) no cuenta para que sean los mismos.
+const KNOWN = new Recent(4096);
+let nextKnown = 1;
+const isReference = (name) => name === "bind" || name === "menu" || name === "points" || (name.startsWith("on") && !name.includes(":"));
+
+// Cada nombre y valor con su longitud delante: ningún texto puede imitar a otros atributos.
+function knownKey(name, attributes) {
+    let key = `${name.length}:${name}`;
+    for (const [n, v] of attributes) {
+        if (v.length > 256) return null;
+        key += isReference(n) ? `|${n.length}:${n}` : `|${n.length}:${n}=${v.length}:${v}`;
+    }
+    return key;
+}
+
+/** makeElement con lo que ya se sabe de esos atributos. */
+export function makeKnownElement(doc, name, attributes, children, line) {
+    const key = knownKey(name, attributes), known = key !== null ? KNOWN.get(key) : undefined;
+    if (known === undefined) {
+        const node = makeElement(doc, name, attributes, children, line);
+        if (key !== null) {
+            node.known = KNOWN.set(key, { id: nextKnown++, attrs: node.attrs, valid: false, styled: false,
+                references: node.attrs.some((a) => isReference(a.name)), href: getAttribute(node, "href") });
+        }
+        return node;
+    }
+    doc.count(line);
+    let { attrs } = known;
+    if (known.references) {
+        const values = new Map(attributes);
+        attrs = attrs.map((a) => (isReference(a.name) ? { name: a.name, value: values.get(a.name) } : a));
+    }
+    return { type: "element", name, attrs, children, line, known };
+}
+
 /** markup_make_element con sus atributos [nombre, valor]: copia, duplicados y utilidades. */
 export function makeElement(doc, name, attributes, children, line) {
     if (!name) throw new MarkupError("element without a tag name", line);
     if (attributes.length > MAX_ATTRIBUTES) throw new MarkupError("too many attributes in an element", line);
     doc.count(line);
-    if (byteLength(name) >= MAX_NAME_LENGTH) throw new MarkupError("tag name too long", line);
+    if (tooLong(name, MAX_NAME_LENGTH)) throw new MarkupError("tag name too long", line);
     const node = { type: "element", name, attrs: [], children, line };
     for (const [n, v] of attributes) {
-        if (byteLength(n) >= MAX_NAME_LENGTH) throw new MarkupError("attribute name too long", line);
-        if (byteLength(v) >= MAX_VALUE_LENGTH) throw new MarkupError("attribute value too long", line);
+        if (tooLong(n, MAX_NAME_LENGTH)) throw new MarkupError("attribute name too long", line);
+        if (tooLong(v, maxValueLength(n, v))) throw new MarkupError("attribute value too long", line);
         if (node.attrs.some((a) => a.name === n)) throw new MarkupError("atributo duplicado", line);
         node.attrs.push({ name: n, value: v });
     }
@@ -625,7 +669,7 @@ function validateNode(doc, node, textParent, rootChild, inside = "") {
     if (!TAGS.includes(node.name)) throw new MarkupError(`unknown tag: <${node.name.slice(0, 64)}>`, node.line);
     if (node.name === "ui" && node !== doc.root) throw new MarkupError("<ui> can only be the root of the document", node.line);
     if (node.name === "context" && !rootChild) throw new MarkupError("<context> must be a direct child of <ui>", node.line);
-    for (const a of node.attrs) {
+    for (const a of node.known?.valid ? [] : node.attrs) {
         if (!attributeAllowed(node.name, a.name)) {
             throw new MarkupError(`unknown attribute for <${node.name}>: '${a.name}'`, node.line);
         }
@@ -633,6 +677,7 @@ function validateNode(doc, node, textParent, rootChild, inside = "") {
             throw new MarkupError(`focus: needs an onClick on <${node.name}> (without it, it never has the focus): '${a.name}'`, node.line);
         }
     }
+    if (node.known) node.known.valid = true;
     // El navegador no admite un enlace dentro de otro, ni un formulario.
     for (const [name, mark] of [["href", "h"], ["action", "a"]]) {
         if (getAttribute(node, name) === null || node.name === "context") continue;
@@ -684,7 +729,7 @@ const LAYER_VALUES = {
 export function validateStyles(node) {
     if (node.name === "context") return null;
     const line = node.line;
-    for (const a of node.attrs) {
+    for (const a of node.known?.styled ? [] : node.attrs) {
         const variant = attributeVariant(a.name);
         if (!variant) return `unknown responsive prefix on line ${line}`;
         const name = variant.base, value = a.value;
@@ -816,6 +861,7 @@ export function validateStyles(node) {
     }
     const wrong = node.name === "input" ? inputError(node) : null;
     if (wrong) return wrong;
+    if (node.known) node.known.styled = true;
     for (const child of node.children) {
         if (child.type === "element") {
             const error = validateStyles(child);

@@ -10,7 +10,8 @@ function sameElement(a, b) {
     if (a.nodeType !== 1) return true;
     if (a.tagName !== b.tagName || a.getAttribute("type") !== b.getAttribute("type")) return false;
     if (a.tagName === "VIDEO" || a.tagName === "IMG") return a.getAttribute("src") === b.getAttribute("src");
-    return true;
+    // Un lienzo guarda su <canvas> y no se mira dentro: no se convierte en una caja ni al revés.
+    return a.hasAttribute("data-canvas") === b.hasAttribute("data-canvas");
 }
 
 function morphAttributes(from, to) {
@@ -18,22 +19,33 @@ function morphAttributes(from, to) {
     for (const { name, value } of to.attributes) if (from.getAttribute(name) !== value) from.setAttribute(name, value);
 }
 
-/** Lo que se ve en un campo: mientras se escribe manda él, salvo que el programa cambie la variable. */
-function morphField(from, to) {
-    if (from.type === "checkbox") { from.checked = to.hasAttribute("checked"); return; }
-    const value = from.tagName === "TEXTAREA" ? to.value : to.getAttribute("value") || "";
-    const writing = from.ownerDocument.activeElement === from && value === from.tramaStored;
-    if (!writing && from.value !== value) from.value = value;
-}
-
 /**
  * Lleva los hijos de `root` a los de `content`. remove(el) quita un elemento
  * (puede dejarlo salir con su animación); added(el) avisa de uno nuevo.
  */
-export function morphTree(root, content, { remove, added }) {
+export function morphTree(root, content, hooks) {
+    morphing(root, [content], hooks).children(root, content);
+}
+
+/**
+ * Lo mismo solo en unos trozos: [{el, to}], cada elemento con el suyo nuevo.
+ * false, sin tocar nada, si hay que mirarlo entero (uno con id pasa de un trozo a otro).
+ */
+export function morphParts(root, parts, hooks) {
+    if (parts.some(({ el, to }) => !to || !sameElement(el, to))) return false;
+    if (parts.length > 1) {
+        const keys = (el) => [el, ...el.querySelectorAll("[data-key]")].map(keyOf).sort().join("\0");
+        if (parts.some(({ el, to }) => keys(el) !== keys(to))) return false;
+    }
+    const { morph } = morphing(root, parts.map((p) => p.to), hooks);
+    for (const { el, to } of parts) morph(el, to);
+    return true;
+}
+
+function morphing(root, contents, { remove, added }) {
     const known = new Map(), wanted = new Set();
     for (const el of root.querySelectorAll("[data-key]")) known.set(keyOf(el), el);
-    for (const el of content.querySelectorAll("[data-key]")) wanted.add(keyOf(el));
+    for (const content of contents) for (const el of content.querySelectorAll("[data-key]")) wanted.add(keyOf(el));
 
     const morph = (from, to) => {
         if (from.nodeType !== 1) {
@@ -41,7 +53,9 @@ export function morphTree(root, content, { remove, added }) {
             return;
         }
         morphAttributes(from, to);
-        if (from.tagName === "INPUT" || from.tagName === "TEXTAREA") morphField(from, to);
+        // Lo que enseña un campo lo pone syncFields (fields.js) después.
+        if (from.tagName === "TEXTAREA") { if (from.defaultValue !== to.defaultValue) from.defaultValue = to.defaultValue; }
+        else if (from.tagName === "INPUT") return;
         // Un <video> sigue como estaba; un lienzo guarda su <canvas>.
         else if (from.tagName !== "VIDEO" && !from.hasAttribute("data-canvas")) children(from, to);
     };
@@ -97,7 +111,7 @@ export function morphTree(root, content, { remove, added }) {
         }
         added(el);
     };
-    children(root, content);
+    return { morph, children };
 }
 
 // Mover un nodo en el DOM vuelve a empezar su entrada: se da por hecha.

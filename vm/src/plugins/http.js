@@ -28,12 +28,16 @@ function start(ctx, name, url, options, extra) {
     let to;
     try { to = new URL(url, (vm.host.location ?? globalThis.location)?.href); } catch { return fail(`"${url}" is not an address`); }
     if (!["http:", "https:"].includes(to.protocol)) return fail("only http:// and https://");
+    // Lo que un programa manda a su propio servidor va marcado: con eso no puede llamar a los
+    // módulos de otro programa (host/src/modules.c). Solo mira si está: no la puede quitar.
+    const method = String(o.method ?? "GET"), home = (vm.host.location ?? globalThis.location)?.origin;
+    const mark = to.origin === home && !/^(get|head)$/i.test(method) ? { "X-Kintsugi-Http": "1" } : {};
     const limit = o.max_size ?? MAX_SIZE, seconds = o.timeout ?? 30, stop = new AbortController(), began = Date.now();
     const work = async () => {
         const r = { ok: false, status: 0, headers: {}, body: "", url: to.href, error: null, seconds: 0 };
         const timer = seconds > 0 ? setTimeout(() => stop.abort(), seconds * 1000) : null;
         try {
-            const got = await (vm.host.fetch ?? fetch)(to, { method: o.method ?? "GET", headers: o.headers ?? {}, body: o.body ?? undefined,
+            const got = await (vm.host.fetch ?? fetch)(to, { method, headers: { ...o.headers, ...mark }, body: o.body ?? undefined,
                 redirect: o.follow === false ? "manual" : "follow", signal: stop.signal });
             Object.assign(r, { status: got.status, url: got.url || to.href, headers: Object.fromEntries(got.headers) });
             const text = await got.text();

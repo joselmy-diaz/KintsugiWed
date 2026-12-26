@@ -1,10 +1,19 @@
 // Una página con un programa: carga su .kbc y lo ejecuta en el <body>. La usan
-// index.html (todo en la dirección) y bin/kintsugi-web.js (direcciones cortas).
+// index.html (todo en la dirección) y kintsugi-web (direcciones cortas).
 
-import { VM, KbcError } from "../../vm/src/index.js";
+import { VM } from "../../vm/src/vm.js";
+import { KbcError } from "../../vm/src/kbc.js";
+import { optionalPlugins, pluginsNamed } from "../../vm/src/plugins/core.js";
 import trama from "./index.js";
-import terminal from "../../terminal/src/index.js";
-import web from "../../site/src/web.js";
+import { Recent } from "./recent.js";
+
+// Lo que no hace falta siempre: se baja solo si el programa lo nombra (pluginsNamed).
+const OPTIONAL = {
+    ...optionalPlugins,
+    terminal: () => import("../../terminal/src/index.js"),
+    web: () => import("../../site/src/web.js"),
+    karakuri: () => import("../../karakuri/src/index.js"),
+};
 
 const CSS = "position:fixed;left:8px;bottom:8px;max-width:60vw;max-height:30vh;overflow:auto;margin:0;padding:6px 10px;" +
     "border-radius:6px;background:rgba(0,0,0,.6);color:#eee;font:12px/1.4 ui-monospace,monospace;white-space:pre-wrap;z-index:100;display:none";
@@ -57,15 +66,26 @@ function fetchWith(answers) {
     };
 }
 
-/** kbc: su dirección; daemon: {url, token} y terminal: {url}, si los hay; args: los primeros de args();
- *  themes: los del sitio; answers: lo que ya pidió el servidor. ?theme= y ?arg= salen de la barra. */
-export async function start({ kbc, args = [], daemon, terminal: shell, themes, answers }) {
+/** kbc: su dirección; modules: {nombre: dirección}, los que ejecuta el servidor; args: los primeros de args();
+ *  themes: los del sitio; answers: lo que ya pidió el servidor; version: la de la app instalada, para no volver a preguntar por sus imágenes; ahead: bajar también lo que no usa este programa pero sí otros (la portada). ?theme= y ?arg= salen de la barra. */
+export async function start({ kbc, args = [], modules, themes, answers, version, ahead = false }) {
     const params = new URLSearchParams(location.search);
     const base = new URL(kbc, location.href), theme = siteTheme(themes);
+    const urls = new Recent(1024);   // la de cada icono se pregunta en cada dibujo
+    const url = (src) => { const u = new URL(src, base); return u.origin === location.origin ? u.pathname + u.search : u.href; };
+    // Una imagen que ya se vio se queda en memoria: si su elemento se quita y se vuelve a
+    // crear (cambiar de vista), sale ya pintada y no en blanco hasta releerla del disco.
+    const images = new Recent(256);
+    const found = (src) => {
+        const plain = url(src), image = /\.(svg|png|webp|jpe?g|gif)$/i.test(plain);
+        const at = urls.set(src, image && version && plain.startsWith(new URL(".", base).pathname) ? `${plain}?v=${version}` : plain);
+        if (image && !images.get(at)) images.set(at, Object.assign(new Image(), { src: at }));
+        return at;
+    };
     const vm = new VM({
         write: show,
         log: (level, text) => { console[level === "ERROR" ? "error" : "warn"](text); show(`[${level}] ${text}\n`); },
-        plugins: { trama, terminal, web },
+        plugins: { trama },
         host: {
             mount: document.body,
             args: [...args, ...params.getAll("arg")],
@@ -74,21 +94,20 @@ export async function start({ kbc, args = [], daemon, terminal: shell, themes, a
             scheme: theme.scheme,
             fetch: fetchWith(answers),
             // Imágenes, videos y open_file: relativos al .kbc.
-            url: (src) => { const u = new URL(src, base); return u.origin === location.origin ? u.pathname + u.search : u.href; },
+            url: (src) => urls.get(src) ?? (src.length > 1024 ? url(src) : found(src)),
             readFile: (path) => fetch(new URL(path, base)).then((r) => (r.ok ? r.text() : null)),
-            daemon,           // daemon.read... se conectan solos (sin daemon.connect en el script)
-            terminal: shell,  // una shell de la máquina del servidor (terminal/README.md)
+            daemon: { off: true, modules },   // sin WebSocket: solo los módulos, que van por HTTP
         },
     });
     try {
-        const response = await fetch(base);
+        // El programa y, a la vez, las líneas para los errores (NOMBRE.kbc.map, si kintsugictl lo dejó).
+        const [response, map] = await Promise.all([fetch(base),
+            fetch(new URL(`${base.href}.map`)).then((r) => (r.ok ? r.text() : null), () => null)]);
         if (!response.ok) throw new Error(`${kbc}: ${response.status} ${response.statusText}`);
-        // Las líneas para los errores (NOMBRE.kbc.map, si kintsugictl lo dejó).
-        const map = await fetch(new URL(`${base.href}.map`)).then((r) => (r.ok ? r.text() : null), () => null);
         const code = await response.arrayBuffer();
-        // Un juego: Karakuri solo se carga si el programa lo nombra.
-        if (new TextDecoder("latin1").decode(code).includes("karakuri")) vm.plugins.karakuri = (await import("../../karakuri/src/index.js")).default;
+        Object.assign(vm.plugins, await pluginsNamed(code, OPTIONAL));
         vm.load(code, { debugMap: map });
+        if (ahead) (globalThis.requestIdleCallback ?? setTimeout)(() => { for (const load of Object.values(OPTIONAL)) load().catch(() => {}); });
         await vm.run();
     } catch (e) {
         show(`${e instanceof KbcError ? "" : "error: "}${e.message}\n`);

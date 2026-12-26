@@ -102,10 +102,11 @@ try {
 
     // Las conexiones que no dicen nada cuentan: una dirección no ocupa todo.
     await until(async () => { const r = await fetch(`http://127.0.0.1:${port}/health`).catch(() => null); return r?.ok; });
-    const silent = Array.from({ length: 4 }, () => connect(port, "127.0.0.1"));
-    for (const s of silent) s.on("error", () => {});
+    // Si las de antes aún no se cerraron, alguna se rechaza: se abre otra vez.
+    const quiet = () => { const s = connect(port, "127.0.0.1"); s.on("error", () => {}); s.on("close", () => { s.gone = true; }); s.resume(); return s; };
+    const silent = Array.from({ length: 4 }, quiet);
     const health = async () => (await fetch(`http://127.0.0.1:${port}/health`, { headers: { connection: "close" } }).catch(() => null))?.status;
-    check(await until(async () => (await health()) === 429), "silent connections count for --max-per-ip");
+    check(await until(async () => { silent.forEach((s, i) => { if (s.gone) silent[i] = quiet(); }); return (await health()) === 429; }), "silent connections count for --max-per-ip");
     for (const s of silent) s.destroy();
     check(await until(async () => (await health()) === 200), "and leave their place when they close");
 } catch (e) {

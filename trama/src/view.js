@@ -10,7 +10,7 @@
 import { KDict, hiddenField, isCallable } from "../../vm/src/values.js";
 import { BIND_MARK, buildDocument, documentHandler, documentMenu, documentPoints } from "./document.js";
 import { emptyProps, valueText } from "./node.js";
-import { renderHtml } from "./render.js";
+import { renderHtml, RenderMemory } from "./render.js";
 import { getAttribute } from "./markup.js";
 import { fieldValue, inputSpec, inputValid, isControl, isNumeric, numberToStore } from "./input_type.js";
 import { parseFloatText } from "./format.js";
@@ -49,6 +49,12 @@ export function checkWatches(vm) {
     state.version = vm.stateVersion;
 }
 
+/** ¿Los mismos puntos en los lienzos? (copias: el programa puede cambiar su lista). */
+function samePoints(a, b) {
+    if (!a || !b || a.length !== b.length) return false;
+    return a.every((list, i) => list.length === b[i].length && list.every((v, j) => v === b[i][j]));
+}
+
 // ---------------------------------------------------------------- vista
 
 export class View {
@@ -73,6 +79,8 @@ export class View {
         this.doc = null;
         this.html = "";
         this.nodes = [];
+        this.chunks = null;   // los trozos de html (render.js), para dom.js
+        this.memory = new RenderMemory();
         this.closed = false;
         this.pending = false;
         this.tasks = 0;
@@ -85,6 +93,7 @@ export class View {
     build() {
         const node = isCallable(this.view) ? this.vm.call(this.view, [emptyProps()]) : this.view;
         this.doc = buildDocument(node, this.basePath, this.vm);
+        this.points = this.doc.canvases.map((list) => list.slice());
         this.renderedVersion = this.vm.stateVersion;
         this.renderedRoute = this.routes?.version;
         this.paint();
@@ -105,12 +114,13 @@ export class View {
 
     /** El HTML del documento actual (con el ancho de ahora). */
     paint() {
-        const { html, nodes } = renderHtml(this.doc, {
-            theme: this.theme, width: this.width, url: this.url, value: (name) => this.bindValue(name),
+        const { html, nodes, chunks } = renderHtml(this.doc, {
+            theme: this.theme, width: this.width, url: this.url, value: (name) => this.bindValue(name), memory: this.memory,
         });
         const changed = html !== this.html;
         this.html = html;
         this.nodes = nodes;
+        this.chunks = chunks;
         return changed;
     }
 
@@ -151,7 +161,7 @@ export class View {
         if (this.vm.exitCode !== null) { this.close(); return false; }
         if (!isCallable(this.view) ||
             (this.vm.stateVersion === this.renderedVersion && this.routes?.version === this.renderedRoute)) return false;
-        const before = this.html;
+        const before = this.html, points = this.points;
         try {
             this.build();
         } catch (e) {
@@ -161,17 +171,29 @@ export class View {
             this.vm.log("ERROR", `trama: could not update the view: ${e.message}`);
             return false;
         }
-        return this.html !== before;
+        // Un lienzo cuyos puntos cambian tiene el mismo HTML, pero hay que pintarlo.
+        return this.html !== before || !samePoints(points, this.points);
     }
 
-    /** Pide volver a pintar pronto (tras un evento o una espera). */
+    /**
+     * Pide volver a pintar pronto (tras un evento o una espera). dom.js no
+     * espera al fotograma: al acabar cada evento del navegador llama a flushNow.
+     */
     refresh() {
         if (this.pending || this.closed) return;
         this.pending = true;
-        this.schedule(() => {
-            this.pending = false;
-            if (this.update()) this.onChange(this);
-        });
+        this.schedule(() => this.flushNow());
+    }
+
+    /** Lo que pidió refresh, ya (si no se hizo antes). */
+    flushNow() {
+        if (this.pending) this.redraw();
+    }
+
+    /** Rehace la vista si cambió el estado y avisa si hay HTML nuevo (también en cada frame). */
+    redraw() {
+        this.pending = false;
+        if (this.update()) this.onChange(this);
     }
 
     /** Otro tema, sin volver a ejecutar la vista. */
@@ -250,11 +272,11 @@ export class View {
 
     /**
      * Un evento sobre los nodos del último HTML (índices de data-n, de fuera
-     * hacia dentro), como apply_event de TramaWeb: "onClick", "onhover",
+     * hacia dentro): "onClick", "onhover",
      * "onmousedown", "onmouseup", "onwheel", "input" (con el texto),
      * "submit", "onkeydown", "onkeyup", "onkey", "onresize" (con el tamaño) y
      * "resize" (la ventana). En los demás, `value` son los campos del evento.
-     * Devuelve, en "input", el texto que queda guardado. Lanza Error si no vale.
+     * Devuelve, en "input", el texto que quedó guardado (antes de onChange). Lanza Error si no vale.
      */
     dispatch(name, indices = [], value = null) {
         if (this.closed) return;
@@ -268,10 +290,12 @@ export class View {
             const spec = inputSpec(node), before = this.bindValue(binding);
             const text = isNumeric(spec.type) ? numberToStore(spec, value) : value;
             if (text !== null) this.setBound(binding, text, spec.type);
+            // Lo que se guardó antes de onChange: si el programa lo cambia luego, el campo lo enseña.
+            const stored = this.bindValue(binding);
             // Un control que no cambia no avisa; un campo de texto, tampoco.
-            if (this.bindValue(binding) !== before) this.fireField("onChange", node);
+            if (stored !== before) this.fireField("onChange", node);
             this.refresh();
-            return this.bindValue(binding);
+            return stored;
         }
         if (name === "submit") {
             const node = list[0];

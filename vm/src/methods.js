@@ -130,10 +130,10 @@ function arrayMethod(vm, a, name, args) {
             const sep = typeof f === "string" ? f : ",";
             return [true, a.map(joinText).join(sep)];
         }
-        case "includes": case "indexOf": {
+        case "includes": case "$has": case "indexOf": {
             let hit = -1;   // (valor, desde = 0); desde < 0 cuenta desde el final
             for (let i = clampIndex(argAt(args, 1), len, 0); i < len && hit < 0; i++) if (valuesEqual(a[i], f)) hit = i;
-            return [true, name === "includes" ? hit >= 0 : hit];
+            return [true, name === "indexOf" ? hit : hit >= 0];
         }
         case "slice": {
             const from = clampIndex(argAt(args, 0), a.length, 0);
@@ -144,6 +144,18 @@ function arrayMethod(vm, a, name, args) {
             const out = a.slice();
             for (const x of args) Array.isArray(x) ? out.push(...x) : out.push(x);
             return [true, out];
+        }
+        case "entries": case "$entries": return [true, a.map((x, i) => [i, x])];
+        case "at": {   // negativo, desde el final; fuera, null
+            let i = typeof f === "number" ? toInt(f) : 0;
+            if (i < 0) i += len;
+            return [true, i >= 0 && i < len ? a[i] : null];
+        }
+        case "splice": {   // (desde, cuántos, ...nuevos): da los que quitó
+            const from = clampIndex(f, len, 0);
+            let count = typeof args[1] === "number" ? toInt(args[1]) : len;
+            if (!args.length || count < 0) count = 0;
+            return [true, a.splice(from, Math.min(count, len - from), ...args.slice(2))];
         }
         case "flat": return [true, a.flat(1)];
         case "reverse": a.reverse(); return [true, a];
@@ -189,7 +201,8 @@ function stringMethod(vm, s, name, args) {
         case "toLowerCase": return [true, asciiCase(s, false)];
         case "trim": return [true, s.replace(/^[ \t\n\r]+|[ \t\n\r]+$/g, "")];
         case "split": return [true, !t ? chars(s) : s.split(t)];
-        case "includes": return [true, findText(s, t, argAt(args, 1)) >= 0];
+        case "entries": case "$entries": return [true, chars(s).map((ch, i) => [i, ch])];
+        case "includes": case "$has": return [true, findText(s, t, argAt(args, 1)) >= 0];
         case "startsWith": return [true, t !== null && s.startsWith(t)];
         case "endsWith": return [true, t !== null && s.endsWith(t)];
         case "indexOf": {
@@ -246,7 +259,15 @@ function numberMethod(n, name, args) {
 
 // o.keys() y o.values(): si el objeto tiene un campo que se llama igual, gana
 // el campo (lo mira quien llama).
-function objectMethod(object, name) {
+// $entries (for (k, v in o)) y $has (k in o) los llama el compilador: con $ no chocan con un campo.
+function objectMethod(object, name, args) {
+    if (name === "has" || name === "$has") {
+        const key = argAt(args, 0);
+        return [true, typeof key === "string" && object.has(key) && !hiddenField(object, key)];
+    }
+    const visible = () => object.keys().filter((k) => !hiddenField(object, k));
+    if (name === "entries" || name === "$entries") return [true, visible().map((k) => [k, object.get(k)])];
+    if (name === "without") return [true, KDict.from(visible().filter((k) => !args.includes(k)).map((k) => [k, object.get(k)]))];
     if (name !== "keys" && name !== "values") return [false, null];
     const keys = object.keys().filter((k) => !hiddenField(object, k));
     return [true, name === "keys" ? keys : keys.map((k) => object.get(k))];
@@ -257,6 +278,6 @@ export function builtinMethod(vm, self, name, args) {
     if (Array.isArray(self)) return arrayMethod(vm, self, name, args);
     if (typeof self === "string") return stringMethod(vm, self, name, args);
     if (typeof self === "number") return numberMethod(self, name, args);
-    if (self instanceof KDict) return objectMethod(self, name);
+    if (self instanceof KDict) return objectMethod(self, name, args);
     return [false, null];
 }

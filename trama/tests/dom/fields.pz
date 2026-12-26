@@ -1,0 +1,27 @@
+!# import "trama"
+// Campos cuyo onChange cambia lo que se acaba de escribir (run_dom.js).
+var ok = false;
+var name = "";
+var later = "";
+var notes = "";
+var free = "";
+var num = 0;
+var changes = 0;
+function refuse(e) { ok = false; changes = changes + 1; }
+function clearName(e) { name = ""; changes = changes + 1; }
+function clearLater(e) { await wait(0); later = ""; changes = changes + 1; }
+function clearNotes(e) { notes = ""; changes = changes + 1; }
+function App() {
+    return <ui>
+        <column gap-2>
+            <text id="changes">{changes}</text>
+            <input id="chk" type="checkbox" bind={ok} onChange={refuse}/>
+            <input id="name" bind={name} onChange={clearName}/>
+            <input id="later" bind={later} onChange={clearLater}/>
+            <textarea id="notes" bind={notes} onChange={clearNotes}/>
+            <input id="free" bind={free}/>
+            <input id="num" type="number" bind={num}/>
+        </column>
+    </ui>;
+}
+await trama.window(App, {title: "fields"});

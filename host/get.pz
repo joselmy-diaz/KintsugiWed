@@ -1,0 +1,33 @@
+// Lo que les falta a las páginas (la VM, Trama...): lo baja de una dirección. Lo lleva
+// dentro kintsugi-web (src/parts.c), que lo ejecuta y después comprueba cada archivo:
+//   kintsugictl get.pz -- DIRECCIÓN CARPETA     (por la entrada, una ruta por línea)
+!# import "http"
+!# import "fs"
+
+var AT_ONCE = 8;
+
+function main() {
+    var base = args()[0], to = args()[1];
+    var files = [];
+    while (true) {
+        var line = console.input();
+        if (line == null) { break; }
+        if (line != "") { files.push(line); }
+    }
+    for (var i = 0; i < files.length; i += AT_ONCE) {
+        var waits = [];
+        for (file in files.slice(i, i + AT_ONCE)) {
+            fs.mkdir((to + "/" + file).split("/").slice(0, 0 - 1).join("/"));
+            waits.push({file: file, waiter: http.download(base + "/" + file, to + "/" + file, {timeout: 60})});
+        }
+        for (w in waits) {
+            var r = await w.waiter;
+            if (r == null || !r.ok) {
+                console.log(base + "/" + w.file + ": " + (r?.error ?? "status " + (r?.status ?? 0)));
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+exit(main());

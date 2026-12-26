@@ -1,0 +1,5 @@
+!# import "trama"
+// Cuenta las llamadas a onframe: con la página oculta siguen, despacio (run_dom.js).
+var frames = 0;
+function App() { return <ui><text id="frames">{frames}</text></ui>; }
+await trama.window(App, {title: "frames", onframe: f => { frames = frames + 1; }});

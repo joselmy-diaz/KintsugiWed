@@ -4,7 +4,7 @@ El sitio entero se escribe en Kintsugi: las páginas, su configuración y las
 funciones que corren en el servidor.
 
 ```sh
-node bin/kintsugi-web.js --site site/example/site.pz --open
+kintsugi-web --site site/example/site.pz --open
 ```
 
 `site.pz` es un programa normal que da un objeto `site`:
@@ -25,7 +25,7 @@ var site = {
 ```
 
 Los cambios en los `.pz` se ven al recargar la página, sin reiniciar. `port`,
-`public`, `terminal`, `apps` y `hours` solo se leen al arrancar; si `public` cambia, el
+`public`, `apps` y `hours` solo se leen al arrancar; si `public` cambia, el
 sitio deja de contestar hasta que lo reinicies.
 
 ## La configuración
@@ -40,12 +40,12 @@ sitio deja de contestar hasta que lo reinicies.
 | `api` | `{"POST /ruta/:id": función}`; sin método, GET y POST |
 | `redirects` | `{"/vieja": "/nueva"}` |
 | `theme` | Un tema (`"nord"`), un `.conf`, un objeto de colores o `{light: ..., dark: ...}`: el que pida el navegador |
-| `first_html` | `false`: no mandar la página ya dibujada (ver abajo) |
+| `first_html` | `false`: no mandar la página ya dibujada. Se acepta, pero hoy nunca se manda (ver abajo) |
 | `headers` | Cabeceras para todas las respuestas |
 | `port` | 8090 si no se dice |
 | `public` | `true`: sin clave. Si no, se entra como en los programas (`?key=`) |
 | `domains` | Los nombres con los que se llega, detrás de un proxy: `["example.com"]` |
-| `terminal`, `apps`, `hours` | Como las opciones; no en un sitio público |
+| `apps`, `hours` | Como las opciones; no en un sitio público |
 
 Una clave mal escrita o un archivo que no existe se dice al arrancar. Lo que va en
 la línea de órdenes gana a `site.pz`.
@@ -77,11 +77,15 @@ son para las páginas: `site.pz` no los recibe.
 
 El servidor solo escucha en 127.0.0.1. Para que entre gente de fuera: `public: true`,
 `domains` con tu nombre y delante un proxy con HTTPS (Caddy, nginx) que conserve la
-cabecera `Host`. Un sitio público nunca da el demonio, la terminal ni las apps a las
+cabecera `Host`. Un sitio público nunca da las apps a las
 páginas. Las funciones de `api` son públicas: comprueban ellas lo que reciben y quién
 puede qué, y no hay límite de peticiones por visitante (ponlo en el proxy).
 
 ## HTML y CSS de verdad
+
+**Pendiente.** Hoy la página llega vacía y se dibuja al arrancar en el navegador: sin
+JavaScript no se ve. Lo hacía el servidor de Node, que ya no está; el HTML lo sigue sabiendo
+escribir `trama/src/static.js`. Lo que tendrá que hacer el de C:
 
 La página llega **ya dibujada**: el servidor ejecuta el programa hasta que abre su
 ventana y manda el HTML y su CSS en clases, con `@media` para los anchos (`md:`) y para
@@ -107,6 +111,6 @@ con `first_html: false`, y se dice en la salida del servidor.
 
 ## Cómo funciona
 
-`config.js` comprueba la configuración, `program.js` lanza `site.pz` y habla con él por
-líneas JSON, `serve.js` contesta, `src/web.js` es el módulo `web`. Pruebas:
-`tests/run_site.js`.
+`host/src/site.c` lanza `site.pz` con `server/bridge.pz`, que comprueba su configuración y
+contesta a la `api`; lo demás lo sirve él. `src/web.js` es el módulo `web`. Pruebas:
+`tests/run_site.js [kintsugictl] [kintsugi-web]`.

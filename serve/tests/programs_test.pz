@@ -1,0 +1,123 @@
+// Los programas y las apps instaladas: qué se abre, qué no, y cuándo se compila otra vez.
+!# import "test" in t
+!# import "fs"
+!# import "./lib/fake.pz" in fake
+!# import "../lib/programs.pz" in Programs
+
+var dir = fake.dir;
+if (!dir) { console.log("skip: run tests/run.sh"); exit(0); }
+var options = fake.begin("programs");
+var EXEC = "Exec=\"/usr/bin/kintsugictl\" run x\n";
+
+t.test("what cannot be opened", () => {
+    fs.write(dir + "/notes.txt", "x");
+    t.equal(Programs.open([dir + "/none.pz"], options), dir + "/none.pz does not exist");
+    t.equal(Programs.open([dir + "/notes.txt"], options), dir + "/notes.txt is not a .pz program");
+});
+
+t.test("a folder: its programs, without the modules", () => {
+    fs.mkdir(dir + "/app/other");
+    fs.write(dir + "/app/b c.pz", "console.log(1);\n");
+    fs.write(dir + "/app/a.pz", "console.log(1);\n");
+    fs.write(dir + "/app/files.pz", "// one\n!# module\n!# export x\n");
+    fs.write(dir + "/app/readme.md", "x");
+    fs.write(dir + "/app/other/a.pz", "x");
+    t.equal(Programs.open([dir + "/app", dir + "/app/a.pz"], options), null);
+    t.equal(Programs.list().map(p => [p.name, p.url, p.installed]), [["a", "/a", false], ["b c", "/b%20c", false]]);
+    t.equal(Programs.find("a").dir, dir + "/app");
+    t.equal(Programs.find("files"), null);
+    t.equal(Programs.open([dir + "/app/other/a.pz"], options), "two programs are called a");
+});
+
+t.test("the installed apps", () => {
+    fs.mkdir(dir + "/data/kintsugi/icons");
+    fs.write(dir + "/data/kintsugi/icons/one.svg", "<svg/>");
+    fs.write(dir + "/secret.svg", "<svg/>");
+    fake.app("one", "Name=Zed\nIcon=" + dir + "/data/kintsugi/icons/one.svg\n" + EXEC);
+    fake.app("two", "Name=alpha\nIcon=" + dir + "/secret.svg\n" + EXEC);
+    fake.app("three", "Name=\n" + EXEC, "");
+    fake.app("other", "Name=Other\nExec=/bin/sh run x\n");
+    fake.app("odd", "Name=Odd\nExec=\"/bin/%s\" run x\n");
+    fake.app("out", "Name=Out\n" + EXEC, "../../../../../app/a.pz");
+    t.equal(Programs.installed().map(a => a.title), ["alpha", "Out", "three", "Zed"]);
+    t.equal(Programs.find_app("one").icon, dir + "/data/kintsugi/icons/one.svg");
+    t.equal(Programs.find_app("two").icon, null, "an icon of another folder");
+    t.equal(Programs.find_app("two").url, "/_app/two");
+    t.equal(Programs.find_app("three").file, null, "without its code");
+    t.equal(Programs.find_app("out").file, null, "a program out of its folder");
+    for (bad in ["", "none", "other", "odd", "../one", "one/", "o ne", "one.desktop"]) { t.equal(Programs.find_app(bad), null, bad); }
+});
+
+t.test("without --apps there are none", () => {
+    Programs.open([], options.without("apps"));
+    t.equal(Programs.find_app("one"), null);
+    Programs.open([], options);
+});
+
+t.test("the version of an app", () => {
+    t.equal(Programs.version(Programs.find("a")), "");
+    t.equal(Programs.version(Programs.find_app("three")), "");
+    var before = Programs.version(Programs.find_app("one"));
+    t.ok(before.length > 10 && !before.includes("."), before);
+    t.equal(Programs.version(Programs.find_app("one")), before);
+    await wait(0.02);
+    fake.app("one", "Name=One\n" + EXEC);
+    t.not_equal(Programs.version(Programs.find_app("one")), before, "installed again");
+});
+
+t.test("it compiles only what changed", () => {
+    var p = Programs.find("a");
+    t.equal(Programs.code(p, false), null, "nothing before");
+    fake.orders("");
+    await wait(0.1);
+    t.equal([await Programs.compile(p), await Programs.compile(p)], [{ok: true, error: ""}, {ok: true, error: ""}]);
+    t.equal(fake.orders("-i"), 1);
+    var first = Programs.code(p, false);
+    t.ok(fs.exists(first) && fs.exists(Programs.code(p, true)));
+    t.equal(fs.read(first).trim(), "the browser: math|" + (env("KINTSUGI_PLUGIN_PATH") ? env("KINTSUGI_PLUGIN_PATH") + ":" : "") + dir + "/web/site/plugin|", "its environment");
+    fs.write(p.file, "!# charget \"./data.json\" in d\n");
+    await wait(0.1);
+    await Programs.compile(p);
+    t.equal(fake.orders("-i"), 1, "changed");
+    t.ok(fs.exists(first), "a page may still be asking for the one before");
+    fs.write(dir + "/app/data.json", "{}");
+    await wait(0.1);
+    await Programs.compile(p);
+    t.equal(fake.orders("-i"), 1, "a file that a directive names");
+    t.ok(!fs.exists(first), "and then it goes");
+    fs.write(dir + "/project.pz", "");
+    await wait(0.1);
+    await Programs.compile(p);
+    await Programs.compile(p);
+    t.equal(fake.orders("-i"), 1, "a project.pz above");
+});
+
+t.test("the errors", () => {
+    var p = Programs.find("a"), good = Programs.code(p, false);
+    fs.write(p.file, "wrong\n");
+    await wait(0.1);
+    t.equal(await Programs.compile(p), {ok: false, error: p.file + ":1: an error\n"});
+    t.equal(Programs.code(p, false), good, "the last one that worked");
+    fs.write(p.file, "right\n");
+    await wait(0.1);
+    t.ok((await Programs.compile(p)).ok);
+    t.ok(!(await Programs.compile(Programs.find_app("three"))).ok, "without its code");
+    Programs.open([], {...options, kintsugictl: dir + "/none"});
+    fs.write(p.file, "again\n");
+    var r = await Programs.compile(p);
+    t.ok(!r.ok && r.error.includes(dir + "/none: "), r.error);
+    Programs.open([], options);
+});
+
+t.test("several pages at once, one compilation", () => {
+    var p = Programs.find("a");
+    fs.write(p.file, "more\n");
+    await wait(0.1);
+    fake.orders("");
+    t.equal(fake.together(5, i => (await Programs.compile(p)).ok), [true, true, true, true, true]);
+    t.equal(fake.orders("-i"), 1);
+    fs.write(p.file, "wrong\n");
+    await wait(0.1);
+    t.equal(fake.together(5, i => (await Programs.compile(p)).ok), [false, false, false, false, false]);
+    t.equal(fake.orders("-i"), 1, "the same error for all");
+});

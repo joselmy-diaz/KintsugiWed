@@ -1,0 +1,13 @@
+!# import "trama"
+// Un contador (run_dom.js).
+var clicks = 0;
+function add(e) { clicks = clicks + 1; }
+function App() {
+    return <ui>
+        <column gap-2>
+            <text id="count">{clicks}</text>
+            <button id="add" onClick={add}>Add</button>
+        </column>
+    </ui>;
+}
+await trama.window(App, {title: "clicks"});

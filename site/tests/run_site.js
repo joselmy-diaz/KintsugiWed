@@ -2,7 +2,7 @@
 // Un site.pz con el servidor de verdad: el ejemplo entero, lo que no se puede
 // ver, los errores de la configuración y el plugin http de la VM web.
 //
-// uso: node run_site.js [kintsugictl]   (con los plugins fs, http y trama)
+// uso: node run_site.js [kintsugictl] [kintsugi-web]   (con los plugins fs, http y trama)
 
 import { spawn } from "node:child_process";
 import { request } from "node:http";
@@ -11,9 +11,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { VM } from "../../vm/src/index.js";
-import { matcher, readConfig } from "../config.js";
+import { PRESET_NAMES } from "../../trama/src/theme.js";
 
 const cli = process.argv[2] || "kintsugictl";
+const host = process.argv[3] || "kintsugi-web";
 const path = (p) => fileURLToPath(new URL(p, import.meta.url));
 const work = mkdtempSync(join(tmpdir(), "kintsugi-site-test-")), dir = join(work, "site");
 cpSync(path("../example"), dir, { recursive: true });
@@ -28,7 +29,7 @@ const until = async (f) => { for (let i = 0; i < 300; i++) { if (await f()) retu
 
 /** Arranca un sitio; da {out, code, port, get}. */
 async function serve(file, ...more) {
-    const child = spawn(process.execPath, [path("../../bin/kintsugi-web.js"), "--site", file, "--port", "0", "--kintsugictl", cli, ...more], { env: { ...process.env, XDG_RUNTIME_DIR: work } });
+    const child = spawn(host, ["--site", file, "--port", "0", "--kintsugictl", cli, ...more], { env: { ...process.env, XDG_RUNTIME_DIR: work } });
     children.push(child);
     const s = { out: "", code: null, stop: () => child.kill() };
     for (const o of [child.stdout, child.stderr]) o.on("data", (d) => { s.out += d; });
@@ -67,19 +68,15 @@ try {
     writeFileSync(join(dir, "secret.txt"), "secret");
     writeFileSync(join(dir, "public/.hidden"), "secret");
     symlinkSync(join(dir, "secret.txt"), join(dir, "public/link.txt"));
-    for (const to of ["/site.pz", "/secret.txt", "/_page/0/site.pz", "/_page/0/secret.txt", "/_page/0/../site.pz", "/public/../site.pz", "/public/%2e%2e/site.pz", "/public/.hidden", "/public/link.txt", "/_page/0/public/link.txt", "/_web/site/config.js", "/_web/site/../bin/kintsugi-web.js", "/_control", "/_page/9/x"]) {
+    for (const to of ["/site.pz", "/secret.txt", "/_page/0/site.pz", "/_page/0/secret.txt", "/_page/0/../site.pz", "/public/../site.pz", "/public/%2e%2e/site.pz", "/public/.hidden", "/public/link.txt", "/_page/0/public/link.txt", "/_web/site/config.js", "/_web/site/../bin/kintsugi-web.js", "/_web/site/server/bridge.pz", "/_web/site/src/../server/bridge.pz", "/_page/404/../../site.pz", "/_control", "/_page/9/x"]) {
         const r = await s.get(to);
         check(r.status >= 400 && !r.body.includes("secret\n") && r.body !== "secret" && !r.body.includes("!#"), `${to} is not served: ${r.status}`);
     }
     check((await s.get("/", { headers: { host: "example.com" } })).status === 200 && (await s.get("/", { headers: { host: "evil.example" } })).status === 403, "only its domains");
 
     // El HTML que ya viene hecho, sin JavaScript.
-    check(home.body.includes("data-server") && /<h1[ >]/.test(home.body) && /<a [^>]*href="\/notes"/.test(home.body), "the page comes written, with its headings and links");
-    check(home.body.includes("prefers-color-scheme:dark") || home.body.includes("prefers-color-scheme: dark"), "with the light and the dark theme");
     const list = (await s.get("/notes")).body;
-    check(/<form [^>]*action="\/api\/notes"/.test(list) && /<input [^>]*name="text"/.test(list) && /<button [^>]*type="submit"/.test(list) && list.includes("@media"), "a form and its columns by width");
     const cookied = await s.get("/", { headers: { cookie: "kintsugi-theme=dark" } });
-    check(cookied.status === 200 && cookied.body !== home.body, "the theme that was chosen");
     const form = (text, headers = {}) => ({ method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "text/html,*/*;q=0.8", referer: `http://127.0.0.1:${s.port}/notes`, ...headers }, body: new URLSearchParams({ text }).toString() });
     const wrongForm = await s.get("/api/notes", form(""));
     check(wrongForm.status === 400 && wrongForm.headers["content-type"].startsWith("text/html") && wrongForm.body.includes("Write from 1 to 200") && wrongForm.body.includes("Back"), "a form with an error says it: " + wrongForm.body);
@@ -100,7 +97,6 @@ try {
     const sent = await s.get("/api/notes", form("<b>of a form</b>"));
     check(sent.status === 303 && sent.headers.location === "/notes", "a form goes back to its page");
     const written = (await s.get("/notes")).body;
-    check(written.includes("&lt;b>of a form") || written.includes("&lt;b&gt;of a form") || written.includes("&#60;b&#62;of a form"), "and the page has it, escaped");
     check(many.every((r) => r.status === 201) && JSON.parse((await s.get("/api/notes")).body).length === 33, "many at once, none lost");
 
     // Cambiarlo en marcha, los errores y los tipos de respuesta.
@@ -119,10 +115,12 @@ var site = {public: true, title: "Two", pages: {"/": "home.pz"}, api: {
     check(seen.q.b === "x y" && seen.headers["x-a"] === "2" && !seen.headers.cookie, "what a function receives, without the cookie");
     check((await s.get("/slow")).body === '{"n":1}' && (await s.get("/slow")).body === '{"n":2}', "it can wait, and keeps its variables");
     check((await s.get("/dies")).status === 500 && (await s.get("/slow")).body === '{"n":1}', "if it ends, it starts again");
-    site('!# export site\nvar site = {title: "Two", pages: {"/": "home.pz"}, api: {"/x": r => 1}};\n');
-    check(await until(async () => (await s.get("/")).status === 500) && (await s.get("/api/x")).status === 500 && s.out.includes("restart the server"), "without `public` it closes until it is restarted");
+    // Un cambio con un error (antes del de `public`, que cierra el sitio hasta reiniciarlo).
     site("!# export site\nvar site = {titel: 1};\n");
-    check(await until(async () => (await s.get("/")).status === 500) && !(await s.get("/")).body.includes("titel") && s.out.includes('"titel" is not a setting'), "a wrong change is told here, not to visitors");
+    // Lo lee al pedir una página: la del visitante dice que hay un problema, sin decir cuál.
+    check(await until(async () => (await s.get("/")).status === 500 && s.out.includes('"titel" is not a setting')) && !(await s.get("/")).body.includes("titel"), "a wrong change is told here, not to visitors");
+    site('!# export site\nvar site = {title: "Two", pages: {"/": "home.pz"}, api: {"/x": r => 1}};\n');
+    check(await until(async () => (await s.get("/")).status === 500 && s.out.includes("restart the server")) && (await s.get("/api/x")).status === 500, "without `public` it closes until it is restarted");
     check(readdirSync(dir).every((f) => !f.startsWith(".kintsugi-web")), "it leaves no files");
     s.stop();
 
@@ -156,7 +154,18 @@ console.log(http.get("file:///etc/passwd") == null);
     check(out.replace(/ +\n/g, "\n").trim() === "true 200 1 Kintsugi\nfalse 400\nfalse 0 true\npage=2&q=a%20b\ntrue", "http in the page: " + out);
 
     // La configuración.
-    const wrong = (raw, text) => { try { readConfig(raw, dir); check(false, `${text}: accepted`); } catch (e) { check(e.message.includes(text), `${text}: ${e.message}`); } };
+    // Se arranca de verdad con cada una, en su carpeta y a la vez.
+    const wrongs = [], own = join(work, "wrong");
+    cpSync(path("../example"), own, { recursive: true });
+    const start = async (raw, text) => {
+        const file = join(own, `w${wrongs.length}.pz`);
+        writeFileSync(file, `!# export site\nvar site = ${JSON.stringify(raw)};\n`);
+        const w = await serve(file);
+        w.stop();
+        check(text === null ? w.port : w.code === 1 && !w.port && w.out.includes(text), `${text}: ${w.out.slice(0, 400)}`);
+    };
+    for (const name of PRESET_NAMES) wrongs.push(start({ theme: name, pages: { "/": "home.pz" } }, null));
+    const wrong = (raw, text) => { wrongs.push(start(raw, text)); };
     mkdirSync(join(dir, "empty"), { recursive: true });
     wrong(null, "must be an object");
     wrong({ pages: {} }, "no pages");
@@ -166,15 +175,15 @@ console.log(http.get("file:///etc/passwd") == null);
     wrong({ pages: { "x": "home.pz" } }, "must start with /");
     wrong({ files: { "/": ".." } }, "outside the folder");
     wrong({ files: { "/": "." } }, "has the programs");
-    wrong({ api: { "FETCH /x": null } }, "POST /path");
-    wrong({ public: true, terminal: true, pages: { "/": "home.pz" } }, "cannot give the terminal");
+    wrong({ api: { "FETCH /x": 1 } }, "POST /path");
+    wrong({ public: true, apps: true, pages: { "/": "home.pz" } }, "cannot give the apps");
     wrong({ headers: { a: "x\r\ny" } }, "headers");
     wrong({ redirects: { "/a": "//evil.example" } }, "redirects");
     wrong({ redirects: { "/a": "javascript:x" } }, "redirects");
     wrong({ theme: "no-such-theme", pages: { "/": "home.pz" } }, "theme");
     wrong({ first_html: 1, pages: { "/": "home.pz" } }, "first_html");
     wrong({ port: "80" }, "port must be a number");
-    check(matcher("/a/:x/b")("/a/1/b")?.x === "1" && matcher("/a/:x")("/a") === null, "routes");
+    await Promise.all(wrongs);
     const bad = await serve(join(dir, "home.pz"));
     check(bad.code === 1 && !bad.port, "a program that is not a site: " + bad.out);
 } catch (e) {

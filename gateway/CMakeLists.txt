@@ -3,7 +3,7 @@
 find_package(OpenSSL REQUIRED)
 find_package(Threads REQUIRED)
 
-# La parte pura de WebSocket va aparte: la usa también fuzz_gateway.
+# La parte pura de WebSocket va aparte: la usa también su fuzzer.
 add_library(kintsugi_gateway_ws STATIC src/websocket.c)
 target_include_directories(kintsugi_gateway_ws PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(kintsugi_gateway_ws PUBLIC OpenSSL::Crypto)
@@ -43,4 +43,18 @@ endif()
 find_program(NODE_PROGRAM node)
 if(NODE_PROGRAM)
     add_test(NAME GatewayTests COMMAND ${NODE_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gateway.js $<TARGET_FILE:kintsugi-gateway>)
+endif()
+
+# Fuzzing de lo que llega de la red (clang), con KINTSUGI_SANITIZER=address:
+#   cmake --preset debug-asan -DKINTSUGI_GATEWAY_FUZZ=ON
+option(KINTSUGI_GATEWAY_FUZZ "Fuzz the WebSocket reader of the gateway for 30 s in ctest" OFF)
+if(KINTSUGI_GATEWAY_FUZZ)
+    add_executable(fuzz_websocket tests/fuzz/fuzz_websocket.c src/websocket.c)
+    target_include_directories(fuzz_websocket PRIVATE src)
+    target_compile_options(fuzz_websocket PRIVATE -fsanitize=fuzzer-no-link)
+    target_link_options(fuzz_websocket PRIVATE -fsanitize=fuzzer)
+    target_link_libraries(fuzz_websocket PRIVATE OpenSSL::Crypto)
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/corpus_websocket)
+    add_test(NAME GatewayFuzz COMMAND fuzz_websocket -max_total_time=30 -timeout=10
+        ${CMAKE_CURRENT_BINARY_DIR}/corpus_websocket ${CMAKE_CURRENT_SOURCE_DIR}/tests/fuzz/corpus)
 endif()

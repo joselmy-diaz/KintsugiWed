@@ -1,0 +1,103 @@
+// El HTML de las páginas. Aquí solo se escribe texto: el código, las cabeceras y contestar,
+// en main.pz. Todo lo que no está escrito en este archivo pasa por html(), uri() o script().
+!# export home, plain_home, program, message, missing, no_session, broken, allow
+!# import "http"
+
+var STYLE = "html,body{margin:0;height:100%;background:#15191f;color:#e6e6e6;font:16px system-ui}main{max-width:40em;margin:0 auto;padding:3em 1em}\n" +
+    "a{color:#e2b23a}h2{font-size:1em;color:#98a2b3;margin:2em 0 .8em}\n" +
+    ".grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(11em,1fr));gap:.7em}\n" +
+    ".card{display:flex;align-items:center;gap:.7em;padding:.8em;border:1px solid #2b323d;border-radius:12px;background:#1c222b;color:inherit;font:inherit;text-align:left;text-decoration:none;cursor:pointer;min-width:0}\n" +
+    ".card:hover,.card:focus-visible{border-color:#e2b23a;outline:0}.card img,.card i{width:2em;height:2em;flex:none;border-radius:8px}\n" +
+    ".card i{display:grid;place-items:center;background:#2b323d;color:#e2b23a;font-style:normal}.card span{min-width:0;overflow-wrap:anywhere}.card small{display:block;color:#98a2b3}\n" +
+    "pre{white-space:pre-wrap;color:#ff8a80}";
+
+function html(value) { return http.html("" + (value ?? "")); }
+function uri(value) { return http.escape("" + (value ?? "")); }
+// JSON dentro de un <script>: sin ningún "<" no se puede cerrar la etiqueta.
+function script(value) { return to_json(value).replaceAll("<", "\\u003c"); }
+
+// `head` y `body`, ya en HTML.
+function page(title, body, head = "") {
+    return "<!doctype html>\n<html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>" +
+        html(title) + "</title>\n<style>" + STYLE + "</style>\n" + head + body + "\n";
+}
+
+// Un aviso con texto normal. `status` lo pone main.pz en la respuesta.
+function message(status, title, text) {
+    return page(title, "<main><h1>" + html(title) + "</h1><p>" + html(text) + "</main>");
+}
+
+function missing() { return page("Not found", "<main><h1>Not found</h1><p><a href=\"/\">All the programs</a></main>"); }
+
+function no_session() {
+    return page("Kintsugi", "<main><h1>Kintsugi</h1><p>This browser has no session, or it was closed. Open the link with <code>?key=</code> that kintsugi-web printed when it started, or the one that <code>kintsugictl web link</code> shows.</main>");
+}
+
+// Un programa que no compila. `p.installed`: una app, y se dice qué hacer. p.file null: no está su código.
+function broken(p, error) {
+    var why = "";
+    if (p.installed) {
+        why = p.file ? "<p>This app cannot run in the browser. What it uses of the computer has to be in a module (<code>!# connect</code>):</p>"
+                     : "<p>Its code is not in the computer. Install it again: <code>kintsugictl install</code></p>";
+    }
+    return page(p.title ?? p.name, "<main><h1>" + html(p.title ?? p.name) + "</h1>" + why + "<pre>" + html(error) + "</pre></main>");
+}
+
+// Lo que hay que permitir antes (modules.missing).
+function allow(list, title = "Kintsugi") {
+    var body = list.map(m => "<h1>" + html(m.title) + "</h1><pre>" + html(m.text) + "</pre>").join("");
+    return page(title, "<main>" + body + "</main>");
+}
+
+function letter(text) { return "<i>" + html((text[0] ?? "").toUpperCase()) + "</i>"; }
+
+function card(href, picture, title, small) {
+    return "<a class=\"card\" href=\"" + href + "\">" + picture + "<span>" + html(title) + (small ? "<small>" + html(small) + "</small>" : "") + "</span></a>";
+}
+
+// La portada sin programa, por si el suyo (pages/home.pz) no compila. `given`, los programas;
+// `apps`, las instaladas, o null si el servidor no las da. (No se llaman `programs` ni
+// `modules`: el compilador los confunde con los !# import de main.pz.)
+function plain_home(session, given, apps) {
+    var body = "<main><h1>Kintsugi</h1>";
+    if (given.length > 0) {
+        body += "<h2>Programs</h2><div class=\"grid\">" + given.map(p => card("/" + uri(p.name), letter(p.name), p.name, null)).join("") + "</div>";
+    }
+    if (apps != null && session.allow.apps) {
+        body += "<h2>Installed apps</h2>";
+        var cards = apps.map(a => card(
+            app_url(given, a),
+            a.icon ? "<img src=\"/_icon/" + uri(a.name) + "\" alt=\"\">" : letter(a.title), a.title, a.name));
+        body += apps.length > 0 ? "<div class=\"grid\">" + cards.join("") + "</div>" : "<p>No apps are installed (kintsugictl install)";
+    }
+    return page("Kintsugi", body + "</main>");
+}
+
+// Un programa con su nombre va antes.
+function app_url(given, a) { return (given.some(p => p.name == a.name) ? "/_app/" : "/") + uri(a.name); }
+
+// El <script> que ejecuta un programa. `code`: la dirección del código de las páginas.
+function run(code, start) {
+    return "<body><script type=\"module\">import { start } from \"" + code + "/trama/src/page.js\"; start(" + script(start) + ");</script>";
+}
+
+// La portada: pages/home.pz, ya compilado en `url`. `ahead`: que baje también lo que usarán
+// otros programas, para que el siguiente ya lo tenga.
+function home(code, url, session, given, apps) {
+    var shown = {
+        programs: given.map(p => ({name: p.name, title: p.name, url: "/" + uri(p.name), icon: null})),
+        apps: apps == null || !session.allow.apps ? null
+            : apps.map(a => ({name: a.name, title: a.title, url: app_url(given, a), icon: a.icon ? "/_icon/" + uri(a.name) : null}))
+    };
+    return page("Kintsugi", run(code, {kbc: url + "/_app.kbc", modules: {}, args: [to_json(shown)], ahead: true}));
+}
+
+// La página de un programa ya compilado y con sus módulos permitidos.
+function program(p, used, options) {
+    var calls = {};
+    for (m in used) { calls[m.name] = p.url + "/_module/" + uri(m.name); }
+    var start = {kbc: p.url + "/_app.kbc", modules: calls};
+    if (options?.version) { start.version = options.version; }
+    var head = p.icon ? "<link rel=\"icon\" href=\"/_icon/" + uri(p.name) + "\">" : "";
+    return page(p.title ?? p.name, run(options.code, start), head);
+}

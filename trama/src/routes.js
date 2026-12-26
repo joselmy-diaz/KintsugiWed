@@ -56,7 +56,7 @@ function clean(text) {
 }
 
 export class Routes {
-    /** asked: la ruta que dan desde fuera (TRAMA_ROUTE); page: la ventana del navegador, o null. */
+    /** asked: la ruta que dan desde fuera (KINTSUGI_ROUTE); page: la ventana del navegador, o null. */
     constructor(asked, page, onError) {
         this.version = 0;
         this.given = false;

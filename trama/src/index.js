@@ -1,5 +1,5 @@
 // Plugin `trama` para la VM web: las interfaces de Trama de un .pz en el
-// navegador, con HTML y CSS (las mismas cajas que TramaWeb).
+// navegador, con HTML y CSS.
 //
 //   import { VM } from "../../vm/src/index.js";
 //   import trama from "./index.js";
@@ -14,6 +14,7 @@
 //   route, go, back,
 //   forward, match         por dónde va el programa: lo que va tras # en la dirección
 //   measure, replay        el tamaño de un texto / repetir las animaciones de un id
+//   mouse, copy            dónde está el ratón / un texto al portapapeles
 //   markup, check          el documento como texto .trama / si es válido
 //   parse, load, components  necesitan el parser de .trama: aún no
 //
@@ -85,7 +86,7 @@ function routesOf(vm) {
     let routes = allRoutes.get(vm.life);
     if (!routes) {
         const page = vm.host.page !== undefined ? vm.host.page : vm.host.mount !== null && globalThis.document ? globalThis.window : null;
-        routes = new Routes(envValue(vm, "TRAMA_ROUTE"), page, (message) => vm.log("ERROR", message));
+        routes = new Routes(envValue(vm, "KINTSUGI_ROUTE"), page, (message) => vm.log("ERROR", message));
         allRoutes.set(vm.life, routes);
     }
     return routes;
@@ -191,6 +192,8 @@ export function openView(vm, args, screen, name, layer = null) {
         }
         tramaView.measure = dom.measure;
         tramaView.onReplay = dom.replay;
+        tramaView.mouse = dom.mouse;
+        tramaView.copy = dom.copy;
     }
 
     // Frames: solo hacen falta con onframe (animaciones) o con un límite
@@ -199,8 +202,15 @@ export function openView(vm, args, screen, name, layer = null) {
         const started = now();
         let last = started, count = 0;
         const raf = globalThis.requestAnimationFrame && container ? globalThis.requestAnimationFrame.bind(globalThis) : null;
-        let stopped = false, handle = null;
-        ticker = { stop: () => { stopped = true; if (handle !== null && !raf) clearTimeout(handle); } };
+        // Con la pestaña oculta el navegador no da fotogramas: onframe sigue, una vez por
+        // segundo (o menos, si el navegador frena los temporizadores), para que un
+        // programa pueda seguir preguntando a sus módulos.
+        const doc = raf ? globalThis.document : null;
+        let stopped = false, handle = null, timed = false, waiting = false;
+        const unwait = () => { if (handle !== null && timed) clearTimeout(handle); };
+        const shown = () => { if (!doc.hidden && handle !== null && timed) { unwait(); handle = null; schedule(); } };
+        doc?.addEventListener("visibilitychange", shown);
+        ticker = { stop: () => { stopped = true; unwait(); doc?.removeEventListener("visibilitychange", shown); } };
         const frame = () => {
             handle = null;
             if (stopped || tramaView.closed) return;
@@ -216,18 +226,23 @@ export function openView(vm, args, screen, name, layer = null) {
                 put("screen_x", 0); put("screen_y", 0);
                 put("screen_width", globalThis.screen?.width || box.width);
                 put("screen_height", globalThis.screen?.height || box.height);
-                vm.call(onframe, [info]);
+                // Como un evento: puede esperar (a un módulo del servidor). Mientras, no se llama otra vez.
+                if (!waiting) {
+                    waiting = true;
+                    vm.callTask(onframe, [info]).catch((e) => { vm.log("ERROR", `trama: onframe: ${e?.message || e}`); }).then(() => { waiting = false; });
+                }
             }
             layer?.frame({ dt: count > 1 ? t - last : 0, ...box });
             last = t;
-            if (tramaView.update()) dom?.update();
+            tramaView.redraw();
             if (frames && count >= frames) { tramaView.close(); return; }
             schedule();
         };
         const schedule = () => {
             if (stopped) return;
-            if (raf) raf(frame);
-            else { handle = setTimeout(frame, 16); handle?.unref?.(); }
+            timed = !raf || doc.hidden;
+            if (!timed) handle = raf(frame);
+            else { handle = setTimeout(frame, raf ? 1000 : 16); handle?.unref?.(); }
         };
         schedule();
     }
@@ -279,6 +294,20 @@ const functions = (vm) => ({
         if (!view || !(size >= 1 && size <= 1000)) return null;
         const { width, height } = view.measure(text, size, option(options, "font", null) === "mono");
         return KDict.from([["width", width], ["height", height]]);
+    },
+    // Dónde está el ratón en la ventana abierta; null si no hay.
+    mouse: () => {
+        const view = [...(openViews.get(vm.life) || [])].find((v) => v.mouse);
+        return view ? KDict.from(Object.entries(view.mouse())) : null;
+    },
+    copy: (ctx, args) => {
+        const text = arg(args, 0);
+        if (typeof text !== "string") {
+            vm.log("ERROR", "trama.copy: the argument must be a text");
+            return false;
+        }
+        const view = [...(openViews.get(vm.life) || [])].find((v) => v.copy);
+        return view ? view.copy(text) : false;
     },
     // Por dónde va el programa (routes.js).
     route: () => routesOf(vm).value(),

@@ -2,8 +2,7 @@
 
 El plugin `trama` de la VM web (`../vm`): las interfaces de un `.pz`
 (`trama.window`, el markup `<column>...</column>`, componentes, utilidades
-de estilo y temas) se pintan como HTML y CSS en el navegador. El HTML y el
-CSS son los de TramaWeb (`../server`), así que se ve igual que allí, y la
+de estilo y temas) se pintan como HTML y CSS en el navegador. La
 validación da los mismos errores que la Trama de C.
 
 ```js
@@ -21,13 +20,10 @@ Para probar un `.pz`:
 kintsugictl -i app.pz                     # app.pz.kbc
 node trama/bin/serve.js                   # http://127.0.0.1:8090 (--root, --port)
 # y abrir http://127.0.0.1:8090/trama/index.html?kbc=/ruta/app.pz.kbc
-# más corto: node bin/kintsugi-web.js app.pz (compila y da http://127.0.0.1:8090/app)
+# más corto: kintsugi-web app.pz (compila y da http://127.0.0.1:8090/app)
 ```
 
-`index.html` acepta `?theme=nord`, `?arg=...` (para `args()`) y, para usar
-el demonio de otra máquina, `?gateway=wss://casa:7443/#token=TOKEN` (ver
-`../gateway/README.md`; el token va tras `#` para que no llegue al
-servidor, y la página lo quita de la barra).
+`index.html` acepta `?theme=nord` y `?arg=...` (para `args()`).
 
 ## Lo que da el anfitrión (`host`)
 
@@ -47,7 +43,7 @@ Sin DOM (Node) la ventana se construye igual y se cierra tras
 
 | Función | En la web |
 |---|---|
-| `element`, `each`, `watch`, `markup`, `check`, `validate`, `measure`, `replay`, `match` |
+| `element`, `each`, `watch`, `markup`, `check`, `validate`, `measure`, `mouse`, `copy`, `replay`, `match` |
 | `route`, `go`, `back`, `forward` | Igual que en C, con la dirección del navegador: `index.html?kbc=app.pz.kbc#/notes/3`. Recargar conserva la ruta, no las variables del programa. `back` y `forward` cambian la ruta un momento después | Igual que en C |
 | `window(App, opciones)` | Monta `App` en `host.mount`. `title`, `width`, `height`, `theme`, `onframe`, `max_fps`, `frames`. Devuelve una espera que termina al cerrar |
 | `screen(App, opciones)` | Igual, a pantalla completa |
@@ -55,7 +51,22 @@ Sin DOM (Node) la ventana se construye igual y se cierra tras
 
 Los manejadores de eventos pueden usar `await` (corren con
 `vm.callTask`). Tras cada evento, si cambió el estado (`vm.stateVersion`)
-la vista se rehace y el DOM se actualiza con un morph, como TramaWeb.
+la vista se rehace y el DOM se actualiza con un morph. No se
+espera al fotograma siguiente: al acabar cada tecla, clic, pulsación o lo que
+se escribe (un oyente en `window`, el último que lo oye) se llama a
+`View.flushNow()`; la rueda se junta en un fotograma y se pinta en ese mismo.
+Lo que acaba más tarde (una espera, el demonio) se pinta en el fotograma
+siguiente. Tras cada cambio, cada campo enseña lo que guarda su variable,
+aunque su HTML no cambie (un `onChange` que rechaza lo escrito); mientras se
+escribe manda el campo, salvo que el programa cambie la variable a otra cosa.
+
+Del HTML nuevo solo se escriben los trozos que cambiaron (`changedParts` en
+`dom.js`). En una lista desplazada (la rueda en un editor, una fila más o
+menos) los hijos con el mismo HTML se quedan donde están, y solo se quitan y se
+crean los de los bordes; con claves (`data-key`) se deja al morph. Con la
+página oculta el navegador no da fotogramas: `onframe` sigue, una vez por
+segundo (o menos, si el navegador frena los temporizadores), para que un
+programa pueda seguir preguntando a sus módulos.
 
 ## Archivos
 
@@ -69,18 +80,18 @@ la vista se rehace y el DOM se actualiza con un morph, como TramaWeb.
 | `src/ansi.js` | Los colores de `<text ansi>` | `ansi.c` |
 | `src/theme.js` | Temas, colores derivados y contraste | `theme.c` |
 | `src/document.js` | Árbol → documento; `trama.markup` | `tk_document.c` |
-| `src/render.js` | Documento → HTML y el CSS de TramaWeb | `web_app.c`, `web_client.c` |
+| `src/render.js` | Documento → HTML y CSS | |
 | `src/view.js` | Vista, eventos y `watch` | `tk_view.c`, `tk_events.c`, `tk_watch.c` |
-| `src/dom.js` | Montar en el DOM, ratón, menú, lienzos | `web_client.c` |
-| `src/morph.js` | Llevar el DOM al HTML nuevo; un `id` es el mismo elemento aunque se mueva | `web_client.c` |
+| `src/dom.js` | Montar en el DOM, ratón, menú, lienzos | |
+| `src/morph.js` | Llevar el DOM al HTML nuevo; un `id` es el mismo elemento aunque se mueva | |
 | `src/motion.js` | `layout`, `enter-expand`, `exit-*`, `trama.replay` | `ui.c`, `animation.c` |
 | `src/gestures.js` | `drag`, `resize`, arrastrar y soltar | `ui.c` |
-| `src/fields.js` | Lo que se escribe en los campos, `onChange`, `onSubmit` | `ui.c` |
+| `src/fields.js` | Lo que se escribe en los campos, `onChange`, `onSubmit`; lo que enseña cada campo tras un cambio | `ui.c` |
 | `src/routes.js` | Las rutas: la dirección y el historial | `tk_route.c` |
 | `src/keys.js` | Teclas, foco y ventanas modales | `ui.c` |
 | `src/format.js` | `%g`, `float` y lectura de números como en C | |
 
-Si cambia una utilidad, un tema o el HTML de TramaWeb, hay que cambiarlo
+Si cambia una utilidad o un tema en Trama, hay que cambiarlo
 aquí también: `WebTrama` compara con los `.esperado` de la versión en C.
 
 ## Pruebas
@@ -91,8 +102,20 @@ node trama/tests/run_trama.js [kintsugictl]
 
 En CTest: `WebTrama`. Compara los `tests/scripts/*.pz` con su `.esperado` (lo que
 imprime la Trama de C) y prueba sin navegador los eventos, los campos, los tipos
-de `<input>` y el HTML. Lo que solo pasa en un navegador (`morph.js`, `motion.js`,
-`gestures.js`, `fields.js`, `keys.js`) no tiene prueba automática.
+de `<input>` y el HTML.
+
+```sh
+node trama/tests/run_dom.js [kintsugictl] [segundos]   # TRAMA_BROWSER=orden del navegador
+```
+
+En CTest: `WebTramaDom`, en un Chromium o Brave sin ventana (se salta si no hay
+ninguno). Lo que solo pasa con un DOM (`tests/dom/dom_cases.js`, con los
+programas de `tests/dom/`): que un clic o una tecla se pinten antes del
+fotograma siguiente y la rueda en el suyo, los campos que el programa cambia,
+la rueda sobre un elemento que se cambió, algo más dentro de la raíz, que una
+tecla no recorra la página, y miles de cambios al azar (`richTree` de
+`random_tree.js`) comparando el DOM parcheado con el dibujado de cero.
+`motion.js` y `gestures.js` siguen sin prueba propia.
 
 ## Falta
 

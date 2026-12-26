@@ -1,0 +1,2 @@
+# pick (vm/src/plugins/pick.js), para compilar sin tener el plugin de KintsugiPlugins.
+module pick

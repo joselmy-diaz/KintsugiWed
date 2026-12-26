@@ -53,10 +53,11 @@ const clean = (text) => text.replace(/\x1b\[[0-9;]*m/g, "").split("\n").filter((
 
 const compile = (name) => {
     execFileSync(cli, ["-i", `${name}.pz`], { cwd: work, stdio: "pipe" });
-    return readFileSync(join(work, `${name}.pz.kbc`));
+    const kbc = join(work, `${name}.pz.kbc`);
+    return [readFileSync(kbc), existsSync(`${kbc}.map`) ? readFileSync(`${kbc}.map`, "utf8") : null];
 };
 
-async function runOne(kbc, expected) {
+async function runOne([kbc, debugMap], expected) {
     let out = "", errors = "";
     const vm = new VM({
         write: (text) => { out += text; },
@@ -64,7 +65,7 @@ async function runOne(kbc, expected) {
         host: { env: process.env },
         plugins: { fs: memoryFs() },
     });
-    vm.load(kbc);
+    vm.load(kbc, { debugMap });
     await vm.run();
     const got = clean(out), want = clean(readFileSync(expected, "utf8"));
     const problems = [];
@@ -90,7 +91,7 @@ try {
     for (const version of existsSync(compat) ? readdirSync(compat).filter((f) => /^v\d+$/.test(f)).sort() : []) {
         const dir = join(compat, version);
         for (const n of names(dir, ".kbc")) {
-            tests.push([`${version}/${n}`, () => runOne(readFileSync(join(dir, `${n}.kbc`)), join(dir, `${n}.expected`))]);
+            tests.push([`${version}/${n}`, () => runOne([readFileSync(join(dir, `${n}.kbc`))], join(dir, `${n}.expected`))]);
         }
     }
     for (const [name, test] of tests) {

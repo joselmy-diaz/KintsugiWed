@@ -1,0 +1,15 @@
+// La carpeta que enseña files.pz. Solo ve ~/KintsugiFiles.
+!# module
+!# export list, read, start, add
+!# permission files.write "~/KintsugiFiles"
+!# import "fs"
+
+var DIR = "~/KintsugiFiles";
+
+// Un nombre, no una ruta. (Aunque lo fuera, no podría salir de la carpeta.)
+function valid(name) { return type(name) == "string" && name != "" && !name.includes("/") && !name.startsWith("."); }
+
+function list() { return fs.list(DIR).filter(e => !e.dir).map(e => ({name: e.name, size: e.size})); }
+function read(name) { return valid(name) ? fs.read(DIR + "/" + name) : null; }
+function start(name) { return valid(name) && fs.write(DIR + "/" + name, ""); }
+function add(name, part) { return valid(name) && fs.append_base64(DIR + "/" + name, part); }
