@@ -1,6 +1,7 @@
 # VM de Kintsugi en JavaScript
 
-Ejecuta los `.kbc` (bytecode v8 y v9) que compila `kintsugictl`, con la misma
+Ejecuta los `.kbc` que compila `kintsugictl` (solo los de la versión de bytecode
+de ese Kintsugi: `BYTECODE_VERSION`, en `src/kbc.js`), con la misma
 semántica que la VM en C (`kit/vm/src/engine/executor.c`): números, textos
 por caracteres, `null` que no se imprime, objetos con claves ordenadas,
 closures, métodos de arreglos y textos, `await`.
@@ -83,10 +84,9 @@ node vm/tests/run_pick.js [kintsugictl]
 node vm/tests/fuzz_kbc.js [segundos] [semilla] [kintsugictl]
 ```
 
-- `run_lenguaje.js`: los `tests/lenguaje/*.pz` de Kintsugi y los `.kbc` de
-  `tests/compat/v8`, con su `.esperado` (salta los que piden otra máquina, procesos
+- `run_lenguaje.js`: los `tests/lenguaje/*.pz` de Kintsugi, con su `.esperado` (salta los que piden otra máquina, procesos
   o archivos de verdad), y los propios de `tests/scripts/`, cuyo `.esperado` es lo
-  que imprime la VM en C.
+  que imprime la VM en C. También que un `.kbc` de otra versión no se carga.
 - `run_pick.js`: el plugin `pick` con una página de mentira.
 - `fuzz_kbc.js`: `.kbc` cambiados al azar: tienen que acabar en un error, nunca en
   una excepción ni en un cuelgue.
