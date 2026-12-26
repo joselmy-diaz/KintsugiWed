@@ -2,7 +2,6 @@
 // del control necesita XDG_RUNTIME_DIR en una carpeta temporal: en la de verdad no se hace.
 !# import "test" in t
 !# import "fs"
-!# import "http"
 !# import "../lib/sessions.pz" in sessions
 
 var ALL = {apps: true};

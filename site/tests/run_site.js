@@ -75,8 +75,6 @@ try {
     check((await s.get("/", { headers: { host: "example.com" } })).status === 200 && (await s.get("/", { headers: { host: "evil.example" } })).status === 403, "only its domains");
 
     // El HTML que ya viene hecho, sin JavaScript.
-    const list = (await s.get("/notes")).body;
-    const cookied = await s.get("/", { headers: { cookie: "kintsugi-theme=dark" } });
     const form = (text, headers = {}) => ({ method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "text/html,*/*;q=0.8", referer: `http://127.0.0.1:${s.port}/notes`, ...headers }, body: new URLSearchParams({ text }).toString() });
     const wrongForm = await s.get("/api/notes", form(""));
     check(wrongForm.status === 400 && wrongForm.headers["content-type"].startsWith("text/html") && wrongForm.body.includes("Write from 1 to 200") && wrongForm.body.includes("Back"), "a form with an error says it: " + wrongForm.body);
