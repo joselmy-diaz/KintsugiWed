@@ -12,7 +12,7 @@
 //   ámbito del programa es una tabla dentro de root con el nombre de la VM.
 
 import {
-    KDict, UserFunction, NativeFunction, Waiter, kindName, closureFunction, isCallable,
+    KDict, UserFunction, NativeFunction, Waiter, kindName, closureFunction,
     truthy, valuesEqual, concatText, chars, charCount, compareText, hiddenField,
 } from "./values.js";
 import { loadKbc, readOperand, KbcError } from "./kbc.js";
