@@ -5,19 +5,23 @@
 #define _GNU_SOURCE
 #include "host.h"
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
 #define NOT_ALLOWED 3   // con el que sale kintsugictl module serve
+#define SESSION_DAYS 7   // como DAYS en lib/accounts/store.pz, de Kintsugi
 #define START_MS 15000
 #define CALL_MS 30000
+#define MAX_QUEUE 100   // llamadas esperando a un módulo
 #define MAX_CALL (32 * 1024 * 1024)   // un archivo entero, o lo que quedó sin guardar en un editor
 
 typedef struct Module {
     struct Module* next;
     char* path;
+    atomic_int waiting;
     pthread_mutex_t turn;   // una llamada detrás de otra; lo de abajo es de quien la tiene
     Buf version;            // cuándo cambió cada uno de sus archivos
     Worker worker;
@@ -123,6 +127,23 @@ void modules_missing(const Buf* found, bool computer, Buf* html) {
     buf_free(&wants);
 }
 
+char* modules_unsafe(const Buf* found) {
+    Line line, name = { 0 };
+    const char* at = found->data;
+    char* why = NULL;
+    while (!why && next_line(&at, &line)) {
+        int n = 0;
+        if (is(&line, "module")) name = line;
+        else if (is(&line, "error")) n = asprintf(&why, "%.*s", (int)line.len, line.value);
+        else if (is(&line, "computer")) n = asprintf(&why, "the module %.*s can do whatever you can (!# permission computer): a public site cannot use it", (int)name.len, name.value);
+        else if (is(&line, "open")) n = asprintf(&why, "the module %.*s does not say who can call %.*s: write  !# export %.*s for everyone  or  for users",
+                                                 (int)name.len, name.value, (int)line.len, line.value, (int)line.len, line.value);
+        else if (is(&line, "accepted") && line.len == 2) n = asprintf(&why, "the module %.*s is not allowed yet: kintsugictl module allow", (int)name.len, name.value);
+        if (n < 0) must(NULL);
+    }
+    return why;
+}
+
 // La ruta de ese módulo y cuándo cambió cada archivo suyo. false si no lo conecta.
 static bool look_up(const Buf* found, const char* name, char** path, Buf* version, bool* computer) {
     Line line;
@@ -149,7 +170,7 @@ static bool look_up(const Buf* found, const char* name, char** path, Buf* versio
 // Da NULL, o por qué no arrancó.
 static const char* start(Module* m) {
     worker_mark(&m->worker);
-    char* argv[] = { (char*)host.kintsugictl, "module", "serve", m->path, "--mark", m->worker.mark, NULL };
+    char* argv[] = { (char*)host.kintsugictl, "module", "serve", m->path, "--mark", m->worker.mark, site_public() ? "--public" : NULL, NULL };
     char** env = environment((const char*[]){ "NO_COLOR=1", NULL }, NULL);
     Buf ready = { 0 };
     bool ok = worker_start(&m->worker, argv, env, NULL, false) && worker_talk(&m->worker, NULL, 0, clock_ms() + START_MS, &ready, NULL);
@@ -186,13 +207,53 @@ static void reply(int fd, const Request* r, int status, const char* error) {
     buf_free(&b);
 }
 
-void modules_answer(int fd, Request* r, Program* p, const char* name, const Session* s) {
+// La sesión de quien entró en la app (accounts), en su cookie. La abre y la mira kintsugictl module.
+static void cookie_name(char* out, size_t size) { snprintf(out, size, "kintsugi-user-%d", host.port); }
+
+static void session_of(const Request* r, char* out, size_t size) {
+    char name[32];
+    cookie_name(name, sizeof name);
+    size_t n = strlen(name);
+    *out = '\0';
+    for (const char* c = r->cookie; c && *c;) {
+        c += strspn(c, " ;");
+        size_t len = strcspn(c, ";");
+        if (len > n && strncmp(c, name, n) == 0 && c[n] == '=') {
+            size_t value = len - n - 1;
+            if (value < size && strspn(c + n + 1, "0123456789abcdef") == value) snprintf(out, size, "%.*s", (int)value, c + n + 1);
+            return;
+        }
+        c += len;
+    }
+}
+
+// La cabecera que la pone, o la quita ("").
+static void set_session(const Request* r, const char* session, const char* at, Buf* headers) {
+    char name[32];
+    cookie_name(name, sizeof name);
+    buf_printf(headers, "Set-Cookie: %s=%s; Path=%s; HttpOnly; SameSite=Strict; Max-Age=%d%s\r\n", name, session, at,
+               *session ? SESSION_DAYS * 86400 : 0, strncmp(r->origin, "https:", 6) == 0 ? "; Secure" : "");
+}
+
+// Manda la llamada y espera su respuesta. En `headers`, la sesión si cambió.
+static bool talk(Module* m, const Request* r, const Buf* send, const char* at, Buf* answer, Buf* headers) {
+    static const char SESSION[] = "session ";
+    if (!worker_talk(&m->worker, send->data, send->len, clock_ms() + CALL_MS, answer, NULL)) return false;
+    char *start = answer->data, *json = strchr(start, '{');
+    if (strncmp(start, SESSION, sizeof SESSION - 1) != 0 || !json) return true;
+    json[-1] = '\0';
+    set_session(r, start + sizeof SESSION - 1, at, headers);
+    buf_drop(answer, (size_t)(json - start));
+    return true;
+}
+
+void modules_answer(int fd, Request* r, Program* p, const char* name, const Session* s, const char* folder, const char* at) {
     // Origin: que otra página no use la cookie. application/json: que un formulario tampoco.
     // from_http: un programa solo llama a los suyos, con !# connect; con http.post podría a los de otro.
-    char here[64];
-    snprintf(here, sizeof here, "http://%s", r->host);
-    if (r->from_http || !r->origin || strcmp(r->origin, here) != 0 || !r->type || strcmp(r->type, "application/json") != 0) { reply(fd, r, 403, "forbidden"); return; }
-    Buf found = { 0 }, version = { 0 }, answer = { 0 };
+    const char* rest;
+    bool ours = r->origin && same_site(r->origin, r->host, &rest) && !*rest && (site_public() || strncmp(r->origin, "http:", 5) == 0);
+    if (r->from_http || !ours || !r->type || strcmp(r->type, "application/json") != 0) { reply(fd, r, 403, "forbidden"); return; }
+    Buf found = { 0 }, version = { 0 }, answer = { 0 }, headers = { 0 }, send = { 0 };
     char* path = NULL;
     programs_modules(p, &found);
     bool computer = false, known = look_up(&found, name, &path, &version, &computer);
@@ -214,25 +275,40 @@ void modules_answer(int fd, Request* r, Program* p, const char* name, const Sess
         reply(fd, r, status, status == 404 ? "the program does not connect that module" :
               status == 413 ? "the call is too long (at most 32 MB): send it in parts" : "bad call");
     } else {
-        buf_text(&r->rest, "\n");
+        char session[80];
+        session_of(r, session, sizeof session);
+        buf_text(&send, "{\"app\":");
+        buf_json(&send, folder);
+        buf_printf(&send, ",\"session\":\"%s\"}\t", session);
+        buf_add(&send, body, r->rest.len);
+        buf_text(&send, "\n");
         Module* m = module_at(path);
-        pthread_mutex_lock(&m->turn);
-        if (!m->version.len || strcmp(m->version.data, version.data) != 0) worker_stop(&m->worker);
+        bool full = atomic_fetch_add(&m->waiting, 1) >= MAX_QUEUE;
+        if (full) reply(fd, r, 503, "too many requests");
+        else pthread_mutex_lock(&m->turn);
         const char* problem = NULL;
-        if (!worker_alive(&m->worker)) {
+        if (!full && (!m->version.len || strcmp(m->version.data, version.data) != 0)) worker_stop(&m->worker);
+        if (!full && !worker_alive(&m->worker)) {
             buf_free(&m->version);
             buf_text(&m->version, version.len ? version.data : "-");
             problem = start(m);
         }
-        if (!problem && !worker_talk(&m->worker, r->rest.data, r->rest.len, clock_ms() + CALL_MS, &answer, NULL)) {
+        if (!full && !problem && !talk(m, r, &send, at, &answer, &headers)) {
             worker_kill(&m->worker);
             problem = "the module stopped or took too long";
         }
-        pthread_mutex_unlock(&m->turn);
-        if (problem) reply(fd, r, 200, problem);
-        else respond(fd, r, 200, "application/json", NULL, "", answer.data, answer.len);
+        if (!full) pthread_mutex_unlock(&m->turn);
+        atomic_fetch_sub(&m->waiting, 1);
+        if (problem) {
+            if (site_public()) fprintf(stderr, "%s: %s\n", path, problem);
+            reply(fd, r, 200, site_public() ? "The server failed" : problem);
+        } else if (!full) {
+            respond(fd, r, 200, "application/json", NULL, headers.len ? headers.data : "", buf_at(&answer), buf_size(&answer));
+        }
     }
     free(path);
     buf_free(&version);
     buf_free(&answer);
+    buf_free(&headers);
+    buf_free(&send);
 }

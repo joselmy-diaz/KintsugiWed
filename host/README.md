@@ -54,7 +54,8 @@ programa en el navegador. Sin JavaScript no se ve, y a los buscadores les cuesta
 
 - `site.pz` corre en su proceso y habla por líneas (`src/worker.c`): la configuración y la
   `api` las lleva `site/server/bridge.pz`, y las rutas, páginas y archivos, `src/site.c`.
-- Los módulos usan lo mismo: un proceso `kintsugictl module serve` cada uno (`src/modules.c`).
+- Los módulos usan lo mismo: un proceso `kintsugictl module serve` cada uno (`src/modules.c`). La sesión de quien
+  entra en una app (`accounts`) va en la cookie `kintsugi-user-PUERTO`; quién es lo sabe ese proceso, no el servidor.
 - **Quien tenga el enlace usa el equipo como tú.** Solo escucha en 127.0.0.1, y se
   comprueban la sesión, el `Host` y el `Origin` (`src/sessions.c`, `src/modules.c`).
 - Un hilo por conexión.

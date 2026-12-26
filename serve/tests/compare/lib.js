@@ -44,7 +44,19 @@ export function setup() {
     module("denied", body);
     put("uses.pz", '!# connect "./files.pz" in files\nconsole.log(files.list());\n');
     put("asks.pz", '!# connect "./denied.pz" in denied\nconsole.log(denied.list());\n');
-    execFileSync(CLI, ["module", "allow", join(dir, "files.pz"), "--yes"], { env, stdio: "pipe" });
+    // Y uno con cuentas.
+    put("people.pz", `!# module
+!# export who, join, enter, leave for everyone
+!# export mine for users
+!# import "accounts"
+function who() { return accounts.user(); }
+function join(name, password) { return accounts.create(name, password); }
+function enter(name, password) { return accounts.login(name, password); }
+function leave() { return accounts.logout(); }
+function mine() { return "of " + accounts.user(); }
+`);
+    put("social.pz", '!# connect "./people.pz" in people\nconsole.log(people.who());\n');
+    for (const name of ["files.pz", "people.pz"]) execFileSync(CLI, ["module", "allow", join(dir, name), "--yes"], { env, stdio: "pipe" });
     const app = (name, title, code, icon) => {
         const files = join(share, "kintsugi/apps", name, "files");
         mkdirSync(files, { recursive: true });
@@ -58,13 +70,13 @@ export function setup() {
     app("evil", EVIL, '!# app\nconsole.log("hi");\n', false);
     app("local", "Uses files", '!# app\n!# import "fs"\nconsole.log(fs.dir());\n', false);
     app("old", "Old", null, false);
-    const partinid = join(process.env.XDG_DATA_HOME || join(homedir(), ".local/share"), "kintsugi/apps/partinid");
-    const real = existsSync(partinid);
+    const partinide = join(process.env.XDG_DATA_HOME || join(homedir(), ".local/share"), "kintsugi/apps/partinide");
+    const real = existsSync(partinide);
     if (real) {   // una copia de la instalada
-        app("partinid", "partinID", "", true);
-        cpSync(partinid, join(share, "kintsugi/apps/partinid"), { recursive: true });
+        app("partinide", "partinIde", "", true);
+        cpSync(partinide, join(share, "kintsugi/apps/partinide"), { recursive: true });
     }
-    return { work, dir, env, share, partinid: real, clean: () => rmSync(work, { recursive: true, force: true }) };
+    return { work, dir, env, share, partinide: real, clean: () => rmSync(work, { recursive: true, force: true }) };
 }
 
 // Si el guion acaba mal, que no quede ninguno en marcha.

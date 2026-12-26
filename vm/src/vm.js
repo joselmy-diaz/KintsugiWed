@@ -12,7 +12,7 @@
 //   ámbito del programa es una tabla dentro de root con el nombre de la VM.
 
 import {
-    KDict, UserFunction, NativeFunction, Waiter, kindName, closureFunction,
+    KDict, UserFunction, NativeFunction, Waiter, ScriptError, kindName, closureFunction,
     truthy, valuesEqual, concatText, chars, charCount, compareText, hiddenField,
 } from "./values.js";
 import { loadKbc, readOperand, KbcError } from "./kbc.js";
@@ -132,6 +132,7 @@ export class VM {
         this.operands = [];   // posición del operando -> [valor, fin]
         this.running = false;
         this.awaitCall = false;
+        this.failed = null;     // el error de la espera que acaba de terminar
         this.nested = 0;
         this.tries = [];        // los try abiertos: {depth, sp, pc}
         this.tryBase = 0;       // los de antes son de quien llamó al plugin
@@ -247,6 +248,15 @@ export class VM {
         }
         this.report(`uncaught error: ${message}`, pc);
         throw new Stopped();
+    }
+
+    /** La espera falló con un error para el programa (ScriptError): sale aquí. */
+    failWait() {
+        const e = this.failed;
+        this.failed = null;
+        if (!(e instanceof ScriptError)) return;
+        if (e.thrown !== undefined) this.throwValue(e.thrown, this.opPc);
+        else this.error(e.message);
     }
 
     /** Lleva la VM al catch de este nivel; false si es de más afuera. */
@@ -514,7 +524,7 @@ export class VM {
             pc: this.pc, stack: this.stack, locals: this.locals, frames: this.frames,
             context: this.context, nested: this.nested,
             awaitCall: this.awaitCall, opPc: this.opPc, running: this.running,
-            tries: this.tries, tryBase: this.tryBase, inPlugin: this.inPlugin, active: this.active,
+            tries: this.tries, tryBase: this.tryBase, inPlugin: this.inPlugin, active: this.active, failed: this.failed,
         };
     }
 
@@ -522,7 +532,7 @@ export class VM {
         this.pc = s.pc; this.stack = s.stack; this.locals = s.locals; this.frames = s.frames;
         this.context = s.context; this.nested = s.nested;
         this.awaitCall = s.awaitCall; this.opPc = s.opPc; this.running = s.running;
-        this.tries = s.tries; this.tryBase = s.tryBase; this.inPlugin = s.inPlugin; this.active = s.active;
+        this.tries = s.tries; this.tryBase = s.tryBase; this.inPlugin = s.inPlugin; this.active = s.active; this.failed = s.failed;
     }
 
     /**
@@ -539,7 +549,7 @@ export class VM {
         const outer = this.saveState();
         this.stack = []; this.locals = []; this.frames = [];
         this.context = this.globals; this.nested = 0; this.awaitCall = false;
-        this.tries = []; this.tryBase = 0; this.inPlugin = false; this.active = 0;
+        this.tries = []; this.tryBase = 0; this.inPlugin = false; this.active = 0; this.failed = null;
         if (!this.enter(func, args, -1)) { this.restoreState(outer); return Promise.resolve(null); }
         const task = this.saveState();
         this.restoreState(outer);
@@ -584,7 +594,7 @@ export class VM {
                 this.restoreState(outer);
                 await w.promise;
                 const top = task.stack.length - 1;
-                if (task.awaitCall) { task.awaitCall = false; task.stack[top] = w.result; }
+                if (task.awaitCall) { task.awaitCall = false; task.stack[top] = w.result; task.failed = w.error; }
                 continue;
             }
             if (status === "budget") {
@@ -681,6 +691,7 @@ export class VM {
                 if (this.awaitCall) {
                     this.awaitCall = false;
                     this.stack[this.stack.length - 1] = w.result;
+                    this.failed = w.error;
                 }
             } else if (status === "budget") {
                 await new Promise((resolve) => setTimeout(resolve, 0));
@@ -701,6 +712,7 @@ export class VM {
         for (;;) {
             this.active = active + 1;
             try {
+                if (this.failed) this.failWait();
                 return this.executeSome(baseDepth, budget);
             } catch (e) {
                 if (!(e instanceof Raised) || !this.toCatch(e, baseDepth)) throw e;

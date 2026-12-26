@@ -157,6 +157,25 @@ for (const p of ["/hello/icon.svg", "/_web/vm/src/index.js", "/_icon/good", "/he
 add("If-None-Match without a session", async (s) => ask(s, "GET", "/hello/icon.svg", { Cookie: null, "If-None-Match": (await ask(s, "GET", "/hello/icon.svg")).headers.etag }));
 add("an image of an app, with its version", async (s) => ask(s, "GET", `/_app/good/icon.svg?v=${/"version":"([^"]+)"/.exec((await ask(s, "GET", "/good")).body)?.[1]}`));
 
+/** Las cuentas, en orden: cada servidor con otra persona, que las cuentas son de la app. */
+async function accounts(s) {
+    const steps = [], name = s.command === C ? "ana" : "eva";
+    let mine = "";
+    const to = async (what, order, args = [], cookie = mine) => {
+        const r = await ask(s, "POST", "/social/_module/people", { Cookie: `${s.cookie}; ${cookie}` }, call(order, args)), set = r.headers["set-cookie"];
+        if (set) mine = set.split(";")[0];
+        steps.push([`accounts: ${what}`, view(s, { ...r, body: Buffer.from(r.body.toString().replaceAll(name, "NAME")) })]);
+    };
+    await ask(s, "GET", "/social");
+    await to("nobody", "mine"); await to("a new one", "join", [name, "long enough"]); await to("again", "join", [name, "long enough"]); await to("wrong", "enter", [name, "no"]);
+    await to("in", "enter", [name, "long enough"]); await to("who", "who"); await to("for users", "mine"); await to("without its cookie", "mine", [], "");
+    for (const bad of ["=x", "=", `=${"a".repeat(64)}`, `=${"a".repeat(300)}`, '=","app":"/', ""]) await to(`the cookie ${bad.slice(0, 20)}`, "mine", [], `kintsugi-user-${s.port}${bad}`);
+    const before = mine;
+    await to("out", "leave"); await to("nobody again", "who"); await to("the one of before", "who", [], before);
+    check(/^kintsugi-user-\d+=[0-9a-f]{64}$/.test(before), `${s.command}: the cookie ${before}`);
+    return steps;
+}
+
 /** El control, en orden: cada paso cambia el siguiente. */
 async function control(s) {
     const steps = [], token = s.control?.token, to = async (method, order, headers = {}, what = "") => {
@@ -222,7 +241,7 @@ try {
             }
         }
         if (options.length) {
-            const [a, b] = [await control(c), await control(n)];
+            const [a, b] = [[...await accounts(c), ...await control(c)], [...await accounts(n), ...await control(n)]];
             a.forEach(([what, v], i) => show(what, v, b[i][1]));
         }
         for (const s of [c, n]) check(await stop(s), `${s.command}: stops with SIGTERM`);

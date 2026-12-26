@@ -15,7 +15,7 @@ async function each(n, f) { const out = []; for (let i = 0; i < n; i++) out.push
 /** Como un navegador: seis a la vez. */
 async function six(jobs) { const left = [...jobs]; await Promise.all(Array.from({ length: 6 }, async () => { while (left.length) await left.shift()(); })); }
 
-/** Lo que pide el navegador al abrir partinID: la página, el código (siguiendo sus import), el .kbc, los módulos y los iconos. */
+/** Lo que pide el navegador al abrir partinIde: la página, el código (siguiendo sus import), el .kbc, los módulos y los iconos. */
 async function open(s, etags) {
     const from = performance.now();
     let count = 0;
@@ -26,7 +26,7 @@ async function open(s, etags) {
         if (r.status === 200) etags.set(`body ${path}`, r.body.toString());
         return etags.get(`body ${path}`);
     };
-    const html = await get("/partinid"), page = performance.now() - from, version = /"version":"([^"]+)"/.exec(html)?.[1];
+    const html = await get("/partinide"), page = performance.now() - from, version = /"version":"([^"]+)"/.exec(html)?.[1];
     const seen = new Set([/from "(\/_web\/[^"]+)"/.exec(html)[1]]);
     for (let level = [...seen]; level.length;) {
         const next = [];
@@ -38,13 +38,13 @@ async function open(s, etags) {
         }));
         level = next;
     }
-    await get("/partinid/_app.kbc".replace("/partinid", "/_app/partinid"));
-    const module = async (body) => { count++; return JSON.parse(good(await ask(s, "POST", "/_app/partinid/_module/computer", {}, body), body).body).value; };
+    await get("/partinide/_app.kbc".replace("/partinide", "/_app/partinide"));
+    const module = async (body) => { count++; return JSON.parse(good(await ask(s, "POST", "/_app/partinide/_module/computer", {}, body), body).body).value; };
     const where = await module(call("place"));
     await module(call("boot", where.root, where.config, []));
-    const icons = readdirSync(join(place.share, "kintsugi/apps/partinid/files/assets/icons/dark")).slice(0, 30);
+    const icons = readdirSync(join(place.share, "kintsugi/apps/partinide/files/assets/icons/dark")).slice(0, 30);
     // Con la versión en la dirección, la segunda vez el navegador no pregunta por ellos.
-    if (!etags.has("icons")) await six(icons.map((name) => () => get(`/_app/partinid/assets/icons/dark/${name}?v=${version}`)));
+    if (!etags.has("icons")) await six(icons.map((name) => () => get(`/_app/partinide/assets/icons/dark/${name}?v=${version}`)));
     etags.set("icons", "1");
     return { ms: performance.now() - from, page, count };
 }
@@ -56,12 +56,12 @@ async function measure(command) {
     await sleep(300);
     out["memory, just started (MB)"] = memory(processes(s));
     const module = (body, path = "/uses/_module/files") => ask(s, "POST", path, {}, body), icon = () => ask(s, "GET", "/hello/icon.svg");
-    if (place.partinid) {
+    if (place.partinide) {
         const etags = new Map(), first = await open(s, etags), second = await open(s, etags);
-        out["partinID, first time (ms)"] = first.ms;
+        out["partinIde, first time (ms)"] = first.ms;
         out["  its page: compiling (ms)"] = first.page;
         out["  requests"] = first.count;
-        out["partinID, again (ms)"] = second.ms;
+        out["partinIde, again (ms)"] = second.ms;
         out["  its page, again (ms)"] = second.page;
     }
     good(await ask(s, "GET", "/uses"), "/uses");
@@ -93,9 +93,9 @@ async function measure(command) {
     await sleep(3000);
     out["CPU at rest (% of a core)"] = (cpu(pids) - before) / 30;
     if (!await stop(s)) throw new Error("it does not stop");
-    if (place.partinid) {
+    if (place.partinide) {
         const again = await start(command, place, ["--apps"]), third = await open(again, new Map());
-        out["partinID, first time after a restart (ms)"] = third.ms;
+        out["partinIde, first time after a restart (ms)"] = third.ms;
         out["  its page, after a restart (ms)"] = third.page;
         await stop(again);
     }

@@ -25,7 +25,7 @@ typedef struct {
     char *pattern, *title, *description, *head;
     Program program;
     pthread_mutex_t build;   // se compila una vez
-    bool built;
+    bool built, unsafe;      // unsafe: sus módulos no valen para un sitio público
     Buf error;
 } Page;
 typedef struct { char *a, *b, *c; } Entry;
@@ -382,6 +382,8 @@ Site* site_now(void) {
     return s;
 }
 
+static bool build(Page* p);
+
 void site_open(const char* path, SiteOptions* options) {
     char real[PATH_MAX];
     if (!realpath(path, real)) fail("%s does not exist", path);
@@ -400,6 +402,13 @@ void site_open(const char* path, SiteOptions* options) {
         fail("%s: %s", path, problem);
     }
     was_public = s->public;
+    // Público: que nada quede abierto por olvido se mira antes de atender a nadie.
+    for (size_t i = 0; was_public && i < s->page_count; i++) {
+        if (build(&s->pages[i]) || !s->pages[i].unsafe) continue;
+        worker_kill(&worker);
+        host_clean();
+        fail("%s: %s", s->pages[i].pattern, s->pages[i].error.data);
+    }
     *options = (SiteOptions){ s->public, s->apps, s->port, s->hours };
     site_release(s);
 }
@@ -571,7 +580,7 @@ static bool call(const char* line, size_t len, const char* key, Answer* a) {
     return ok && !failed;
 }
 
-static bool same_site(const char* address, const char* name, const char** rest) {
+bool same_site(const char* address, const char* name, const char** rest) {
     size_t skip = strncmp(address, "http://", 7) == 0 ? 7 : strncmp(address, "https://", 8) == 0 ? 8 : 0, n = strlen(name);
     if (!skip || strncmp(address + skip, name, n) != 0 || (address[skip + n] && address[skip + n] != '/')) return false;
     *rest = address + skip + n;
@@ -691,8 +700,10 @@ static bool build(Page* p) {
         Buf modules = { 0 };
         if (programs_compile(&p->program, &p->error)) {
             buf_free(&p->error);
-            if (was_public && programs_modules(&p->program, &modules) && strstr(modules.data, "module "))
-                buf_text(&p->error, "a public site does not give its pages the modules of this computer: use `api`");
+            char* why = was_public && programs_modules(&p->program, &modules) && modules.len ? modules_unsafe(&modules) : NULL;
+            if (why) buf_text(&p->error, why);
+            p->unsafe = why != NULL;
+            free(why);
             buf_free(&modules);
         }
         if (p->error.len) fprintf(stderr, "%s\n", p->error.data);
@@ -736,8 +747,8 @@ static void page_part(int fd, Request* r, const Site* s, const Session* session)
     }
     if (!p) { nothing_there(fd, r, s); return; }
     rest++;
-    if (strncmp(rest, "_module/", 8) == 0 && strcmp(r->method, "POST") == 0 && !was_public) {
-        if (build(p)) modules_answer(fd, r, &p->program, rest + 8, session);
+    if (strncmp(rest, "_module/", 8) == 0 && strcmp(r->method, "POST") == 0) {
+        if (build(p)) modules_answer(fd, r, &p->program, rest + 8, session, site_dir, "/");
         else nothing_there(fd, r, s);
         return;
     }

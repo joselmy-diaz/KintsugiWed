@@ -11,6 +11,7 @@
 var NOT_ALLOWED = 3;     // con el que sale kintsugictl module serve
 var START_TIME = 15;
 var CALL_TIME = 30;
+var MAX_QUEUE = 100;     // llamadas esperando a un módulo
 var BEGIN = "{\"name\":\"";
 
 var known = {};          // por programa: ver of
@@ -182,17 +183,23 @@ function drop(it, old) {
 }
 
 // Una llamada de la página, {"name", "args"} como la escribe vm/src/plugins/daemon.js; lo
-// de dentro lo mira el módulo. Da {status, body}.
-function call(p, name, body, session) {
+// de dentro lo mira el módulo. `user`: la sesión de quien entró en la app (accounts), o "".
+// Da {status, body, user}: `user`, la nueva si cambió ("": ya no tiene).
+function call(p, name, body, session, user = "") {
     var found = await look_up(p, name, session);
     if (found.no != null) { return found.no; }
     var m = found.m;
     if (!body.startsWith(BEGIN) || !body.endsWith("}") || CONTROL.some(c => body.includes(c))) { return failed(400, "bad call"); }
     if (!m.accepted && m.error == "") { return failed(200, "the module is not allowed yet: reload the page to see how"); }
     if (running[m.path] == null) { running[m.path] = {process: null, asked: 0, ended: 0, asking: 0, changing: false}; }
+    if (running[m.path].asking >= MAX_QUEUE) { return failed(503, "too many requests"); }
     var r = null;
-    try { r = await talk(running[m.path], m, body); } catch (e) { r = {problem: e.message}; }
-    return r.problem == null ? {status: 200, body: r.answer} : failed(200, r.problem);
+    var caller = to_json({app: p.dir, session: user});
+    try { r = await talk(running[m.path], m, caller + "\t" + body); } catch (e) { r = {problem: e.message}; }
+    if (r.problem != null) { return failed(200, r.problem); }
+    if (!r.answer.startsWith("session ")) { return {status: 200, body: r.answer, user: null}; }
+    var at = r.answer.indexOf("{");
+    return {status: 200, body: r.answer.slice(at), user: r.answer.slice(8, at - 1)};
 }
 
 // Al acabar el servidor: que cada uno termine y borre lo suyo.

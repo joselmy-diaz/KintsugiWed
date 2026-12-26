@@ -1,0 +1,4 @@
+// La app de notas como web pública. Delante va un proxy con HTTPS (site/README.md).
+!# export site
+
+var site = {title: "Notes", public: true, pages: {"/": "app.pz"}};

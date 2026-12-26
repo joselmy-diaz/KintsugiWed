@@ -1,7 +1,7 @@
 // Quién entra: el enlace con la clave, las sesiones (una por navegador, en su cookie), y
 // el control que usan Kintsugi Settings y `kintsugictl web link`. Ninguna función espera
 // (await): cada una acaba antes de que empiece otra petición.
-!# export start, link, opens, find, create, control, publish, unpublish
+!# export start, link, opens, find, create, user_token, set_user, control, publish, unpublish
 !# import "fs"
 !# import "http"
 
@@ -19,7 +19,8 @@ var base = "";          // el enlace sin la clave
 var key = "";
 var key_expires = null;
 var secret = "";        // el del control
-var cookie_name = "";
+var cookie_name = "", user_cookie = "";
+var USER_DAYS = 7;       // como DAYS en lib/accounts/store.pz, de Kintsugi
 var record = "";        // el archivo del control
 
 function allow_of(from) {
@@ -41,6 +42,7 @@ function start(options) {
     port = options.port;
     base = "http://127.0.0.1:" + port + options.path + "?key=";
     cookie_name = "kintsugi-" + port + "=";   // las cookies no distinguen puertos
+    user_cookie = "kintsugi-user-" + port + "=";
     secret = http.token(32);
     entries = [];
     new_key();
@@ -58,6 +60,21 @@ function token_of(cookies) {
         if (c.startsWith(cookie_name) && c.length > cookie_name.length) { return c.slice(cookie_name.length); }
     }
     return null;
+}
+
+// La sesión de quien entró en una app (accounts), que abre y mira kintsugictl module: su
+// clave, o "". Y la cookie que la pone, o la quita ("").
+function user_token(cookies) {
+    for (part in (cookies ?? "").split(";")) {
+        var c = part.trim();
+        if (!c.startsWith(user_cookie)) { continue; }
+        var token = c.slice(user_cookie.length);
+        return token.length < 80 && token.split("").every(l => "0123456789abcdef".includes(l)) ? token : "";
+    }
+    return "";
+}
+function set_user(token, url) {
+    return user_cookie + token + "; Path=" + url + "; HttpOnly; SameSite=Strict; Max-Age=" + (token == "" ? 0 : USER_DAYS * 86400);
 }
 
 // {id, allow, expires, cookie}: una copia, o null. `cookie` es NOMBRE=VALOR, para volver a mandarla.

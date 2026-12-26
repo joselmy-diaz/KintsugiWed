@@ -150,10 +150,13 @@ void worker_kill(Worker* w);
 bool modules_find(const Program* p, Buf* out);
 /** {"nombre":"dirección"...} para la página. */
 void modules_json(const Program* p, const Buf* found, Buf* out);
+/** Por qué no se pueden dar a cualquiera (un sitio público), o NULL. Hay que liberarlo. */
+char* modules_unsafe(const Buf* found);
 /** Lo que falta para poder usarlos (HTML), o nada. `computer`: si la sesión puede usar los que no tienen límites. */
 void modules_missing(const Buf* found, bool computer, Buf* html);
-/** POST /PROGRAMA/_module/NOMBRE con {"name", "args"}. */
-void modules_answer(int fd, Request* r, Program* p, const char* name, const Session* s);
+/** POST /PROGRAMA/_module/NOMBRE con {"name", "args"}. `folder`: la de la app, de quien son las
+ *  cuentas; `at`: desde qué dirección vale su sesión. */
+void modules_answer(int fd, Request* r, Program* p, const char* name, const Session* s, const char* folder, const char* at);
 bool programs_modules(Program* p, Buf* out);   // una copia de p->modules (apps.c)
 
 // ---- pages.c
@@ -178,6 +181,8 @@ bool site_public(void);
 bool site_domain(const char* name);
 void site_print(void);
 void site_answer(int fd, Request* r, const Session* session);
+/** ¿`address` es http(s)://NAME...? En `rest`, lo que sigue. */
+bool same_site(const char* address, const char* name, const char** rest);
 
 void host_clean(void);   // main.c: borra lo temporal
 

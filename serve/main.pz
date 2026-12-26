@@ -162,8 +162,8 @@ function module_call(r, at, session) {
     if (r.length > MAX_CALL) { problem(r, 413, "the call is too long (at most 32 MB): send it in parts"); return; }
     var body = await http.body(r);
     if (body == null) { return; }   // ya contestado
-    var a = await Modules.call(p, called, body, session);
-    reply(r, a.status, JSON, a.body);
+    var a = await Modules.call(p, called, body, session, Sessions.user_token(r.headers["cookie"]));
+    reply(r, a.status, JSON, a.body, a.user == null ? null : {"Set-Cookie": Sessions.set_user(a.user, p.url)});
 }
 function problem(r, status, error) { reply(r, status, JSON, to_json({error: error})); }
 

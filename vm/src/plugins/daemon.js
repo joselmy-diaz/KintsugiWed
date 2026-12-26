@@ -16,7 +16,7 @@
 // JavaScript que no puede esperar (la vista de Trama) read y module_get dan
 // lo último que se leyó y, cuando llega el valor nuevo, la vista se rehace.
 
-import { KDict, Waiter, toPlain, toValue } from "../values.js";
+import { KDict, ScriptError, Waiter, toPlain, toValue } from "../values.js";
 
 const ESPERA_MAX_S = 300;
 const PLAZO_MS = 15000;        // una respuesta del demonio
@@ -214,7 +214,7 @@ export function createDaemonPlugin(options = {}) {
                 promise.then((v) => {
                     cache.set(cacheKey, v);
                     if (JSON.stringify(toPlain(v)) !== before) vm.touch();
-                });
+                }, (e) => error(fn, e.message));
                 return known;
             };
             const later = (fn, promise) => new Waiter(promise, { auto: true, label: `daemon.${fn}` });
@@ -253,16 +253,17 @@ export function createDaemonPlugin(options = {}) {
             // Los que ejecuta el servidor de la página (host.modules: nombre -> dirección;
             // KintsugiWed/modules): sin demonio ni token, con la sesión de la página.
             const pageModule = async (url, module, name, args) => {
+                let got;
                 try {
                     const r = await (vm.host.fetch ?? fetch)(new URL(url, (vm.host.location ?? globalThis.location)?.href), { method: "POST",
                         headers: { "Content-Type": "application/json" }, body: JSON.stringify(args ? { name, args: toPlain(args) } : { name }) });
-                    const got = r.ok ? JSON.parse(await r.text()) : { error: r.status === 403 ? "the session of this page ended" : `the server answered ${r.status}` };
-                    if (got.error === undefined) return toValue(got.value ?? null);
-                    error(`${module}.${name}`, got.error);
-                } catch (e) {
-                    error(`${module}.${name}`, `the server does not answer (${e.message})`);
+                    got = r.ok ? JSON.parse(await r.text()) : { error: r.status === 403 ? "the session of this page ended" : r.status === 503 ? "The server is busy" : `the server answered ${r.status}` };
+                } catch {
+                    got = { error: "No connection with the server" };
                 }
-                return null;
+                if (got.thrown !== undefined) throw new ScriptError(`${module}.${name}`, toValue(got.thrown));
+                if (got.error !== undefined) throw new ScriptError(got.error);
+                return toValue(got.value ?? null);
             };
             const onPage = (module) => (Object.hasOwn(host.modules ?? {}, module) ? host.modules[module] : null);
 
@@ -282,7 +283,7 @@ export function createDaemonPlugin(options = {}) {
                             const dot = key.indexOf("."), module = key.slice(0, dot), name = key.slice(dot + 1);
                             if (!onPage(module)) return;
                             const before = JSON.stringify(toPlain(cache.get(key) ?? null));
-                            const v = await pageModule(onPage(module), module, name, null);
+                            const v = await pageModule(onPage(module), module, name, null).catch(() => cache.get(key) ?? null);
                             cache.set(key, v);
                             if (JSON.stringify(toPlain(v)) !== before) changed = true;
                         }));

@@ -312,7 +312,7 @@ void pages_answer(int fd, Request* r) {
         bool of_app = strncmp(name, "_app/", 5) == 0 && host.apps && s.apps && installed_is(name + 5);
         Program* p = of_app ? installed_program(name + 5) : programs_find(name);
         free(name);
-        if (p) modules_answer(fd, r, p, called + 9, &s);
+        if (p) modules_answer(fd, r, p, called + 9, &s, p->dir, p->url);
         else missing(fd, r);
         return;
     }

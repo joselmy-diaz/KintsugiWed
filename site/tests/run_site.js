@@ -4,13 +4,14 @@
 //
 // uso: node run_site.js [kintsugictl] [kintsugi-web]   (con los plugins fs, http y trama)
 
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { request } from "node:http";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { VM } from "../../vm/src/index.js";
+import trama from "../../trama/src/index.js";
 import { PRESET_NAMES } from "../../trama/src/theme.js";
 
 const cli = process.argv[2] || "kintsugictl";
@@ -19,6 +20,7 @@ const path = (p) => fileURLToPath(new URL(p, import.meta.url));
 const work = mkdtempSync(join(tmpdir(), "kintsugi-site-test-")), dir = join(work, "site");
 cpSync(path("../example"), dir, { recursive: true });
 rmSync(join(dir, "notes.json"), { force: true });
+const env = { ...process.env, HOME: work, XDG_RUNTIME_DIR: work, XDG_CONFIG_HOME: join(work, "config"), XDG_DATA_HOME: join(work, "share"), NO_COLOR: "1" };
 let passed = 0, failed = 0;
 const check = (cond, what) => { if (cond) passed++; else { failed++; console.log(`FAIL: ${what}`); } };
 const children = [];
@@ -29,7 +31,7 @@ const until = async (f) => { for (let i = 0; i < 300; i++) { if (await f()) retu
 
 /** Arranca un sitio; da {out, code, port, get}. */
 async function serve(file, ...more) {
-    const child = spawn(host, ["--site", file, "--port", "0", "--kintsugictl", cli, ...more], { env: { ...process.env, XDG_RUNTIME_DIR: work } });
+    const child = spawn(host, ["--site", file, "--port", "0", "--kintsugictl", cli, ...more], { env });
     children.push(child);
     const s = { out: "", code: null, stop: () => child.kill() };
     for (const o of [child.stdout, child.stderr]) o.on("data", (d) => { s.out += d; });
@@ -150,6 +152,110 @@ console.log(http.get("file:///etc/passwd") == null);
     vm.load(readFileSync(join(work, "client.kbc")));
     await vm.run();
     check(out.replace(/ +\n/g, "\n").trim() === "true 200 1 Kintsugi\nfalse 400\nfalse 0 true\npage=2&q=a%20b\ntrue", "http in the page: " + out);
+
+    globalThis.fetch = realFetch;
+    p.stop();
+
+    // El ejemplo de las notas: un sitio público con cuentas, y dos personas a la vez.
+    const app = join(work, "notes"), module = join(app, "notes.pz");
+    cpSync(path("../notes"), app, { recursive: true });
+    rmSync(join(app, "data"), { recursive: true, force: true });
+    const allow = () => execFileSync(cli, ["module", "allow", module, "--yes"], { env, stdio: "pipe" });
+    const refused = async (text, what) => { const w = await serve(join(app, "site.pz")); w.stop(); check(w.code === 1 && !w.port && w.out.includes(text), `${what}: ${w.out.slice(0, 500)}`); };
+    await refused("the module notes is not allowed yet", "a public site with a module not allowed");
+    const code = readFileSync(module, "utf8");
+    writeFileSync(module, code.replace("add for users", "add"));
+    allow();
+    await refused("does not say who can call all", "an export that does not say for whom");
+    writeFileSync(module, code.replace('!# permission files.write "./data"', "!# permission computer"));
+    allow();
+    await refused("a public site cannot use it", "a module of the computer");
+    writeFileSync(module, code + "function broken() { return accounts.user().nothing(); }\n");
+    writeFileSync(module, readFileSync(module, "utf8").replace("export user,", "export broken, user,"));
+    allow();
+    let n = await serve(join(app, "site.pz"));
+    check(n.port, `the notes, public: ${n.out}`);
+
+    // Un navegador: su propia cookie, que la página no ve.
+    const person = async (origin = `http://127.0.0.1:${n.port}`, host = `127.0.0.1:${n.port}`) => {
+        const me = { cookie: "", sent: "", view: null, errors: "" };
+        me.call = async (body, headers = {}) => {
+            const got = await n.get("/_page/0/_module/notes", { method: "POST", headers: { host, origin, "content-type": "application/json", cookie: me.cookie, ...headers }, body });
+            for (const c of got.headers["set-cookie"] ?? []) { me.sent = c; me.cookie = c.split(";")[0]; }
+            return got;
+        };
+        me.ask = async (name, ...args) => JSON.parse((await me.call(JSON.stringify({ name, args }))).body);
+        me.open = async () => {
+            me.vm = new VM({ plugins: { trama }, write: (x) => { me.errors += x; }, log: (l, x) => { me.errors += `${x}\n`; }, host: {
+                onView: (v) => { me.view = v; }, location: new URL(`http://127.0.0.1:${n.port}/`), daemon: { modules: { notes: "/_page/0/_module/notes" } },
+                fetch: async (to, o) => { if (me.offline) throw new TypeError("no network"); const got = await me.call(o.body); return { ok: got.status === 200, status: got.status, text: async () => got.body }; } } });
+            me.view = null;
+            me.vm.load(Buffer.from((await realFetch(`http://127.0.0.1:${n.port}/_page/0/_app.kbc`).then((x) => x.arrayBuffer()))));
+            me.running = me.vm.run();
+            await until(() => me.view);
+        };
+        me.state = (key) => me.vm.globalGet("state").get(key);
+        me.click = (id) => me.view.dispatch("onClick", [me.view.nodes.findIndex((x) => x.attrs.some((a) => a.name === "id" && a.value === id))]);
+        me.join = async (name, password, how) => { me.vm.globalGet("state").put("name", name); me.vm.globalGet("state").put("password", password); me.click(how); };
+        return me;
+    };
+    const ana = await person(), bob = await person("https://127.0.0.1:" + n.port);
+    await Promise.all([ana.open(), bob.open()]);
+    check(ana.state("user") === null && !ana.errors, `it opens without anybody: ${ana.errors}`);
+    ana.join("Ana", "short", "sign-up");
+    check(await until(() => ana.state("error") === "A password has from 8 to 200 characters"), `a throw of accounts reaches the catch: ${ana.state("error")}`);
+    ana.join("Ana", "long enough", "sign-up");
+    check(await until(() => ana.state("user") === "ana"), `an account: ${ana.state("error")} ${ana.errors}`);
+    check(/^kintsugi-user-\d+=[0-9a-f]{64}; Path=\/; HttpOnly; SameSite=Strict; Max-Age=604800$/.test(ana.sent), `its cookie: ${ana.sent}`);
+    ana.click("add");
+    check(await until(() => ana.state("error") === "Write from 1 to 200 characters"), `a throw of the module: ${ana.state("error")}`);
+    ana.vm.globalGet("state").put("text", "a secret of ana");
+    ana.click("add");
+    check(await until(() => ana.state("list")?.length === 1) && !ana.state("error"), `a note: ${ana.state("error")}`);
+    bob.join("ana", "long enougH", "log-in");
+    check(await until(() => bob.state("error") === "Wrong name or password") && bob.cookie === "", `another password: ${bob.state("error")}`);
+    bob.join("bob", "long enough", "sign-up");
+    check(await until(() => bob.state("user") === "bob") && bob.state("list").length === 0, `another person sees nothing of the first: ${JSON.stringify(bob.state("list"))}`);
+    check(bob.sent.endsWith("; Secure"), `with https the cookie is Secure: ${bob.sent}`);
+
+    // Pidiéndolo a mano, sin la página.
+    const nobody = await person();
+    check((await nobody.ask("all")).thrown === "Log in first" && (await nobody.ask("add", "x")).thrown === "Log in first", "without logging in");
+    nobody.cookie = `kintsugi-user-${n.port}=${"0".repeat(64)}`;
+    check((await nobody.ask("all")).thrown === "Log in first", "an invented session");
+    nobody.cookie = `kintsugi-user-${n.port}=","app":"/x`;
+    check((await nobody.ask("all")).thrown === "Log in first", "a session that is not one");
+    check(!JSON.stringify(await bob.ask("all", "ana")).includes("secret") && !JSON.stringify(await bob.ask("add", "../ana")).includes("secret"), "nor asking for those of the other");
+    check((await nobody.ask("file")).thrown?.includes("does not export"), "what is not exported");
+    const inside = await nobody.ask("broken");
+    check(inside.error === "The server failed" && Object.keys(inside).length === 1 && await until(() => n.out.includes("notes.pz:")), `an error is told here, not outside: ${JSON.stringify(inside)}`);
+    check((await ana.call('{"name":"all","args":[]}', { origin: "http://evil.example" })).status === 403 && (await ana.call('{"name":"all","args":[]}', { origin: `http://127.0.0.1:${n.port}.evil.example` })).status === 403, "from another site");
+    check((await ana.call('{"name":"all",\t"args":[]}')).status === 400, "a call with a tab");
+    for (const to of ["/data/ana.json", "/notes.pz", "/_page/0/notes.pz", "/_page/0/data/ana.json", "/_page/0/app.pz"]) check((await n.get(to)).status === 404, `${to} is not served`);
+
+    // Al recargar, y al reiniciar el servidor, sigue dentro; al salir, la sesión deja de valer.
+    const before = ana.cookie;
+    ana.view.close(); await ana.running; await ana.open();
+    check(ana.state("user") === "ana" && ana.state("list").length === 1, "reloading does not log out");
+    ana.offline = true;
+    ana.vm.globalGet("state").put("text", "x");
+    ana.click("add");
+    check(await until(() => ana.state("error") === "No connection with the server"), `without network: ${ana.state("error")}`);
+    ana.offline = false;
+    ana.click("log-out");
+    check(await until(() => ana.state("user") === null) && ana.sent.includes("Max-Age=0"), `log out: ${ana.sent}`);
+    ana.cookie = before;
+    check((await ana.ask("all")).thrown === "Log in first", "the session closed is worth nothing");
+    check(!ana.errors && !bob.errors, `without errors: ${ana.errors} ${bob.errors}`);
+    n.stop();
+    const bobs = bob.cookie.split("=")[1];
+    n = await serve(join(app, "site.pz"));
+    bob.cookie = `kintsugi-user-${n.port}=${bobs}`;
+    const again = await n.get("/_page/0/_module/notes", { method: "POST", headers: { origin: `http://127.0.0.1:${n.port}`, "content-type": "application/json", cookie: bob.cookie }, body: '{"name":"user","args":[]}' });
+    await n.get("/_page/0/_app.kbc");
+    check(again.body === '{"value":"bob"}', `the session after a restart: ${again.body}`);
+    n.stop();
+    bob.view.close();
 
     // La configuración.
     // Se arranca de verdad con cada una, en su carpeta y a la vez.

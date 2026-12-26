@@ -5,3 +5,4 @@ node_modules/
 *.kbc.map
 # Lo que guarda el sitio de ejemplo
 /site/example/notes.json
+/site/notes/data/

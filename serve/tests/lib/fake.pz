@@ -17,7 +17,7 @@ var SCRIPT = "#!/bin/sh\n" +
     "'module of') sleep 0.1; [ ! -e \"$3.modules\" ] || cat \"$3.modules\";;\n" +
     "'module serve') [ ! -e \"$3.denied\" ] || exit 3; [ ! -e \"$3.broken\" ] || exit 1\n" +
     "    echo \"$5{\\\"ready\\\":true}\"\n" +
-    "    while read -r line; do case \"$line\" in *die*) exit 1;; esac; sleep 0.05; echo noise >&2; echo \"$5{\\\"value\\\":$$,\\\"got\\\":$line}\"; done;;\n" +
+    "    tab=$(printf '\\t'); while IFS=$tab read -r who line; do case \"$line\" in *die*) exit 1;; esac; sleep 0.05; echo noise >&2; echo \"$5{\\\"value\\\":$$,\\\"got\\\":$line,\\\"who\\\":$who}\"; done;;\n" +
     "esac\n";
 
 // Prepara la carpeta con el código de las páginas y la orden. Da las opciones de programs.open.

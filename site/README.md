@@ -50,7 +50,16 @@ sitio deja de contestar hasta que lo reinicies.
 Una clave mal escrita o un archivo que no existe se dice al arrancar. Lo que va en
 la línea de órdenes gana a `site.pz`.
 
+## Los módulos de las páginas
+
+Lo que una página necesita del servidor lo pide a un módulo (`!# connect "./notes.pz" in notes`), igual que en una
+ventana: `docs/web.md` de Kintsugi, y el ejemplo con cuentas, `notes/`. En un sitio público, al arrancar es un error que
+un módulo no esté aceptado (`kintsugictl module allow`), que un `!# export` no diga `for everyone` o `for users`, o
+que pida `!# permission computer`. Las cuentas (`accounts`) son de todo el sitio.
+
 ## Las funciones de `api`
+
+Para quien no es una página de Kintsugi: otro programa, un aviso de pagos, un formulario sin JavaScript.
 
 Reciben `{method, path, params, query, headers, body, json}` y dan:
 

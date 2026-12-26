@@ -33,11 +33,13 @@ kintsugi-web modules/example/files.pz --open
   saber si una ruta existe.
 - Tiene `fs`, `console`, `math` y `parallel`; no puede conectar otros módulos.
 - La página solo llama a lo que está en `!# export` de los módulos que conecta.
-- Un error (`throw`) se ve en la página y la llamada da `null`. Lo que imprime el
-  módulo sale en la terminal de `kintsugi-web`.
+- Un `throw` del módulo, o uno de sus fallos, llega al `catch` de la página; sin red, `No connection with
+  the server`. Lo que imprime el módulo sale en la terminal de `kintsugi-web`.
 - Una llamada lleva como mucho 32 MB y 30 s: uno más grande se manda por trozos
   (`pick.base64` y `fs.append_base64`, o `fs.read_base64`).
-- En un sitio público (`public: true`) las páginas no pueden usar módulos: para eso está `api`.
+- `!# export all for users` solo deja pasar a quien ha entrado con `accounts`, y `for everyone`, a cualquiera.
+  En un sitio público (`public: true`) hay que decirlo en todos, y no valen los de `computer`
+  (`docs/web.md` de Kintsugi; el ejemplo, `site/notes/`).
 
 **En una ventana** no hay servidor: un módulo con `!# permission files...` o `computer`
 va dentro del programa, como con `!# import`, y sin límites. El mismo `!# connect` vale

@@ -12,6 +12,9 @@ var shown = "";
 var state = "";
 var PART = 300000;   // bytes de cada llamada; en base64 la página no espera de más
 
+// Hace `work`; si falla (un throw del módulo, o no hay conexión), dice por qué.
+function attempt(work) { try { work(); } catch (e) { state = e.message; } }
+
 function refresh() { files = folder.list() ?? []; }
 
 function show(name) { shown = folder.read(name) ?? "It is not a text"; }
@@ -34,10 +37,10 @@ function upload() {
 function App() {
     return <column p-6 gap-3>
         <text size="22">My folder</text>
-        <row gap-2><button id="upload" onClick={upload}>Upload a file</button><text id="state">{state}</text></row>
-        {files.map(f => <row gap-3><button id={"open-" + f.name} onClick={() => show(f.name)}>{f.name}</button><text>{f.size} bytes</text></row>)}
+        <row gap-2><button id="upload" onClick={() => attempt(upload)}>Upload a file</button><text id="state">{state}</text></row>
+        {files.map(f => <row gap-3><button id={"open-" + f.name} onClick={() => attempt(() => show(f.name))}>{f.name}</button><text>{f.size} bytes</text></row>)}
         <text id="shown">{shown}</text>
     </column>;
 }
-refresh();
+attempt(refresh);
 trama.window(App, {title: "Files"});

@@ -78,6 +78,12 @@ export class NativeFunction {
  * una petición a la red). `await` la cambia por su resultado. Con auto, la
  * VM espera sola tras la llamada (como las esperas automáticas en C).
  */
+/** Con el que falla la promesa de una espera para que el programa reciba el error donde
+ *  esperaba: el de un `throw` (`thrown`, su valor) o, sin él, uno de la VM. */
+export class ScriptError extends Error {
+    constructor(message, thrown) { super(message); this.thrown = thrown; }
+}
+
 export class Waiter {
     constructor(promise, { auto = false, label = "waiter" } = {}) {
         this.state = "pending";

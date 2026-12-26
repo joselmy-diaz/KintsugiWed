@@ -1,0 +1,23 @@
+// Corre donde están los datos. Solo ve la carpeta ./data, y cada persona tiene su archivo.
+!# module
+!# export user, sign_up, log_in, log_out for everyone
+!# export all, add for users
+!# permission files.write "./data"
+!# import "fs"
+!# import "accounts"
+
+function user() { return accounts.user(); }
+function sign_up(name, password) { accounts.create(name, password); return accounts.login(name, password); }
+function log_in(name, password) { return accounts.login(name, password); }
+function log_out() { return accounts.logout(); }
+
+function file() { return "./data/" + accounts.user() + ".json"; }
+function all() { return fs.exists(file()) ? fs.json(file()) : []; }
+function add(text) {
+    if (type(text) != "string" || text.trim() == "" || text.length > 200) { throw "Write from 1 to 200 characters"; }
+    var notes = all();
+    if (notes.length >= 100) { throw "There is no room for more notes"; }
+    notes.push(text.trim());
+    fs.write(file(), notes);
+    return notes;
+}

@@ -72,6 +72,31 @@ await counter.pause();
     await plain.run();
     await sleep(30);
     check(out.trim() === "2 7" && asked.join(",") === "bump,same" && touches === 0 && !errors, `only calls: ${out} ${asked} ${touches} ${errors}`);
+
+    // Los fallos llegan al catch, como en una ventana: el throw del módulo con su valor, un
+    // error con su mensaje y sin conexión; en una función y sin catch.
+    writeFileSync(join(work, "fails.pz"), `!# connect "./counter.pz" in counter
+function t(f) { try { return f(); } catch (e) { return e; } }
+console.log(t(() => counter.bump("text")).message, t(() => counter.bump("text")).value);
+console.log(t(() => counter.bump("object")).code, t(() => counter.bump("error")).message, t(() => counter.bump("lost")).message);
+function inner() { try { counter.bump("text"); } catch (e) { throw "again: " + e.message; } }
+console.log(t(inner).message, counter.bump("fine"));
+console.log("before");
+counter.bump("text");
+console.log("never");
+`);
+    execFileSync(cli, ["-i", join(work, "fails.pz")], { cwd: work, stdio: "pipe" });
+    out = ""; errors = "";
+    const answers = { text: { thrown: "it broke" }, object: { thrown: { code: 7 } }, error: { error: "The server failed" }, fine: { value: 1 } };
+    const failing = new VM({ write: (t) => { out += t; }, log: (l, t) => { errors += `${t}\n`; }, host: {
+        fetch: async (url, options) => {
+            const what = JSON.parse(options.body).args[0];
+            if (what === "lost") throw new TypeError("failed to fetch");
+            return { ok: true, status: 200, text: async () => JSON.stringify(answers[what]) };
+        }, location: new URL("http://page.test/app"), daemon: { modules: { counter: "/app/_module/counter" } } } });
+    failing.load(readFileSync(join(work, "fails.pz.kbc")));
+    await failing.run().catch((e) => { errors += e.message; });
+    check(out.trim() === "it broke it broke\n7 The server failed No connection with the server\nagain: it broke 1\nbefore" && errors.includes("it broke"), `failures: ${JSON.stringify(out)} ${errors}`);
 } finally {
     rmSync(work, { recursive: true, force: true });
 }

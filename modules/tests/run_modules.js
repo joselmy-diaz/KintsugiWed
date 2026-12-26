@@ -75,7 +75,7 @@ for (more in [{}, {"X-Kintsugi-Http": ""}, {"x-kintsugi-http": "0"}]) {
     check((await post("/files/_module/folder", "{")).status === 400 && (await post("/files/_module/folder", { name: 1 })).status === 400, "bad calls");
     check((await post("/files/_module/folder", { name: "list", args: ["x".repeat(33 << 20)] })).status === 413, "too long");
     check((await get("/files/_module/folder")).status === 404, "only POST");
-    check((await (await post("/files/_module/folder", { name: "valid", args: ["a"] })).json()).error.includes("does not export"), "what it does not export");
+    check((await (await post("/files/_module/folder", { name: "valid", args: ["a"] })).json()).thrown.includes("does not export"), "what it does not export");
 
     // El programa, en la VM web, con un archivo «elegido» de 700 kB: tres trozos.
     const big = new Uint8Array(700000).map((_, i) => i * 7), file = new File([big], "photo.png");
