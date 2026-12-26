@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Ejecuta tests/lenguaje/*.pz de Kintsugi y tests/scripts/*.pz de aquí con la
 // VM en JavaScript y compara la salida con su .esperado (lo mismo que
-// run_lenguaje.sh con la VM en C), y los .kbc publicados de versiones
-// anteriores (tests/compat). kintsugictl compila cada .pz; la VM web lo
+// run_lenguaje.sh con la VM en C), y que rechaza un .kbc
+// de otra versión de bytecode. kintsugictl compila cada .pz; la VM web lo
 // ejecuta en este proceso.
 //
 // uso: node run_lenguaje.js [kintsugictl] [nombre...]
@@ -17,7 +17,7 @@ import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } fr
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { VM } from "../src/index.js";
+import { BYTECODE_VERSION, KbcError, VM, loadKbc } from "../src/index.js";
 import { KINTSUGI_DIR, kintsugictl } from "./paths.js";
 
 const SKIP = new Map([
@@ -30,7 +30,7 @@ const SKIP = new Map([
 const here = dirname(fileURLToPath(import.meta.url));
 const [cliArg, ...only] = process.argv.slice(2);
 const cli = kintsugictl(cliArg);
-const language = join(KINTSUGI_DIR, "tests/lenguaje"), own = join(here, "scripts"), compat = join(KINTSUGI_DIR, "tests/compat");
+const language = join(KINTSUGI_DIR, "tests/lenguaje"), own = join(here, "scripts");
 const work = mkdtempSync(join(tmpdir(), "kvmjs-"));
 
 // Lo justo de fs, en memoria, para las pruebas de otra cosa que lo usan de paso.
@@ -79,6 +79,23 @@ async function runOne([kbc, debugMap], expected) {
     return problems;
 }
 
+// La versión es el byte 4 (tras el número mágico).
+async function rejectsOtherVersions(kbc) {
+    if (loadKbc(kbc).version !== BYTECODE_VERSION) return ["  kintsugictl writes another version"];
+    const problems = [];
+    for (const version of [BYTECODE_VERSION - 1, BYTECODE_VERSION + 1]) {
+        const other = Uint8Array.from(kbc);
+        other[4] = version;
+        try {
+            loadKbc(other);
+            problems.push(`  version ${version} is loaded`);
+        } catch (e) {
+            if (!(e instanceof KbcError) || !/compile its \.pz again/.test(e.message)) problems.push(`  version ${version}: ${e}`);
+        }
+    }
+    return problems;
+}
+
 const names = (dir, extension) => (existsSync(dir) ? readdirSync(dir) : [])
     .filter((f) => f.endsWith(extension)).map((f) => basename(f, extension)).sort();
 
@@ -88,12 +105,7 @@ try {
     const tests = names(language, ".pz").map((n) => [n, () => runOne(compile(n), join(language, `${n}.esperado`))]);
     if (existsSync(own)) cpSync(own, work, { recursive: true });
     for (const n of names(own, ".pz")) tests.push([n, () => runOne(compile(n), join(own, `${n}.esperado`))]);
-    for (const version of existsSync(compat) ? readdirSync(compat).filter((f) => /^v\d+$/.test(f)).sort() : []) {
-        const dir = join(compat, version);
-        for (const n of names(dir, ".kbc")) {
-            tests.push([`${version}/${n}`, () => runOne([readFileSync(join(dir, `${n}.kbc`))], join(dir, `${n}.expected`))]);
-        }
-    }
+    tests.push(["other_version", () => rejectsOtherVersions(compile(names(language, ".pz")[0])[0])]);
     for (const [name, test] of tests) {
         if (only.length && !only.includes(name)) continue;
         if (SKIP.has(name) && !only.includes(name)) {

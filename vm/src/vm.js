@@ -1,4 +1,4 @@
-// Executor de la VM de Kintsugi en JavaScript: ejecuta el mismo .kbc (v8 a v10)
+// Executor de la VM de Kintsugi en JavaScript: ejecuta el mismo .kbc
 // que kintsugiVm, con la semántica de kit/vm/src/engine/executor.c y core.c.
 //
 // - Las instrucciones corren seguidas (execute) hasta el final, un error o
@@ -12,7 +12,7 @@
 //   ámbito del programa es una tabla dentro de root con el nombre de la VM.
 
 import {
-    KDict, UserFunction, NativeFunction, Waiter, kindName, closureFunction, isCallable,
+    KDict, UserFunction, NativeFunction, Waiter, kindName, closureFunction,
     truthy, valuesEqual, concatText, chars, charCount, compareText, hiddenField,
 } from "./values.js";
 import { loadKbc, readOperand, KbcError } from "./kbc.js";
@@ -23,15 +23,12 @@ export const OP = Object.freeze({
     PUSH_NULL: 0x00, PUSH_OBJ: 0x01, POP: 0x03, DUP2: 0x04,
     ADD: 0x10, SUB: 0x11, MUL: 0x12, DIV: 0x13, MOD: 0x14, NEG: 0x15, NOT: 0x16,
     EQ: 0x17, NEQ: 0x18, LT: 0x19, GT: 0x1a, LTE: 0x1b, GTE: 0x1c,
-    LOAD_R: 0x20, PUSH_R: 0x21, MOV_R: 0x22, CLEAR_R: 0x23,
     LOAD_VAR: 0x30, STORE_VAR: 0x31, MAKE_ARRAY: 0x32, GET_INDEX: 0x33, DECL_VAR: 0x34,
     MAKE_OBJECT: 0x35, SET_ITEM: 0x36, LOAD_LOCAL: 0x37, STORE_LOCAL: 0x38, FOR_LOCAL: 0x39,
     FOR: 0x40, JMP: 0x41, JZ: 0x42, JZ_KEEP: 0x43, JNZ_KEEP: 0x4f, RETURN: 0x44, CALL: 0x45, ITER: 0x46, ENTER: 0x47,
     FUNCTIONS: 0x48, LOAD_FN: 0x49, NOP: 0x4a, CLOSURE: 0x4b, LOAD_CALLEE: 0x4c,
     CALL_METHOD: 0x4d, AWAIT: 0x4e,
-    // v9
     GET_INDEX_OR_NULL: 0x3a, CALL_SPREAD: 0x50, CALL_METHOD_SPREAD: 0x51,
-    // v10
     TRY: 0x52, END_TRY: 0x53, THROW: 0x54, REST: 0x55,
 });
 
@@ -131,7 +128,6 @@ export class VM {
         this.stack = [];
         this.locals = [];
         this.frames = [];
-        this.registers = [];
         this.functions = [];
         this.operands = [];   // posición del operando -> [valor, fin]
         this.running = false;
@@ -516,7 +512,7 @@ export class VM {
     saveState() {
         return {
             pc: this.pc, stack: this.stack, locals: this.locals, frames: this.frames,
-            registers: this.registers, context: this.context, nested: this.nested,
+            context: this.context, nested: this.nested,
             awaitCall: this.awaitCall, opPc: this.opPc, running: this.running,
             tries: this.tries, tryBase: this.tryBase, inPlugin: this.inPlugin, active: this.active,
         };
@@ -524,7 +520,7 @@ export class VM {
 
     restoreState(s) {
         this.pc = s.pc; this.stack = s.stack; this.locals = s.locals; this.frames = s.frames;
-        this.registers = s.registers; this.context = s.context; this.nested = s.nested;
+        this.context = s.context; this.nested = s.nested;
         this.awaitCall = s.awaitCall; this.opPc = s.opPc; this.running = s.running;
         this.tries = s.tries; this.tryBase = s.tryBase; this.inPlugin = s.inPlugin; this.active = s.active;
     }
@@ -541,7 +537,7 @@ export class VM {
         }
         if (this.exitCode !== null) return Promise.resolve(null);
         const outer = this.saveState();
-        this.stack = []; this.locals = []; this.frames = []; this.registers = [];
+        this.stack = []; this.locals = []; this.frames = [];
         this.context = this.globals; this.nested = 0; this.awaitCall = false;
         this.tries = []; this.tryBase = 0; this.inPlugin = false; this.active = 0;
         if (!this.enter(func, args, -1)) { this.restoreState(outer); return Promise.resolve(null); }
@@ -783,10 +779,6 @@ export class VM {
                     this.push(op === OP.LT ? x < y : op === OP.GT ? x > y : op === OP.LTE ? x <= y : x >= y);
                     break;
                 }
-                case 0x20: /* LOAD_R */ this.registers[this.u8()] = this.pop(); break;
-                case 0x21: /* PUSH_R */ { const v = this.registers[this.u8()]; this.push(v === undefined ? null : v); break; }
-                case 0x22: /* MOV_R */ { const rd = this.u8(), rs = this.u8(); this.registers[rd] = this.registers[rs] ?? null; break; }
-                case 0x23: /* CLEAR_R */ this.registers[this.u8()] = null; break;
                 case 0x30: /* LOAD_VAR */ this.loadVar(opPc); break;
                 case 0x31: /* STORE_VAR */ {
                     const key = this.operand();
@@ -948,7 +940,7 @@ export class VM {
                 }
                 case 0x41: /* JMP */ { const off = this.i32(); this.pc += off; break; }
                 case 0x42: /* JZ */ { const off = this.i32(); if (!truthy(this.pop())) this.pc += off; break; }
-                // a && b / a || b (v8): si a decide, salta y queda; si no, se saca.
+                // a && b / a || b: si a decide, salta y queda; si no, se saca.
                 case 0x43: case 0x4f: /* JZ_KEEP, JNZ_KEEP */ {
                     const off = this.i32();
                     if (this.stack.length === 0) throw new Halt("JZ_KEEP: empty stack");

@@ -1,4 +1,4 @@
-// Lector del bytecode de Kintsugi (.kbc, formato v7) y de la serialización
+// Lector del bytecode de Kintsugi (.kbc) y de la serialización
 // binaria de DataCore (kit/DataCore/src/serializer.c), en JavaScript.
 //
 //   "KINT" (u32 LE) | versión (u32 LE) | cabecera (valor de DataCore) | código
@@ -10,10 +10,8 @@
 import { KDict, KTime, KEntry } from "./values.js";
 
 export const KINTSUGI_MAGIC = 0x4b494e54;   // "KINT"
-// Se leen los .kbc de esta versión y los anteriores hasta MIN_VM_VERSION
-// (las mismas reglas que kit/vm/include/bytecode.h de Kintsugi).
+// La única versión que se lee: la misma que kit/vm/include/bytecode.h de Kintsugi.
 export const BYTECODE_VERSION = 10;
-export const MIN_VM_VERSION = 8;
 export const BC_OPERAND_REF = 0x7e;
 
 export const TYPE = Object.freeze({
@@ -154,12 +152,9 @@ export function loadKbc(input) {
     const r = new Reader(bytes);
     if (r.u32() !== KINTSUGI_MAGIC) throw new KbcError("not a Kintsugi bytecode file (bad magic)");
     const version = r.u32();
-    const reads = `this VM reads v${MIN_VM_VERSION} to v${BYTECODE_VERSION}`;
-    if (version > BYTECODE_VERSION) {
-        throw new KbcError(`bytecode version ${version} needs a newer Kintsugi (${reads}); update the web VM`);
-    }
-    if (version < MIN_VM_VERSION) {
-        throw new KbcError(`bytecode version ${version} is too old (${reads}); compile the .pz again`);
+    if (version !== BYTECODE_VERSION) {
+        throw new KbcError(`it is bytecode version ${version} and this web VM only runs version ${BYTECODE_VERSION}; ` +
+            "compile its .pz again with the Kintsugi of this web VM");
     }
     const header = deserializeAny(r);
     if (!(header instanceof KDict)) throw new KbcError("the bytecode header is not an object");
