@@ -1,10 +1,23 @@
-# Servicio de systemd para kintsugi-gateway (no viene activado). Antes:
-# certificado en /etc/kintsugi/gateway/ y --gateway-user @KINTSUGI_GATEWAY_USER@
-# en la orden de kintsugi.service. Cómo funciona: gateway/README.md de KintsugiWed
+# Servicio de systemd para kintsugi-gateway: deja que programas de otros equipos
+# usen el demonio (daemon.connect) con tokens remotos. Se instala sin activar:
+#
+#   kintsugictl gateway setup      # usuario, certificado y arrancar con el PC
+#   kintsugictl gateway status
+#   kintsugictl gateway off
+#
+# `setup` crea el usuario @KINTSUGI_GATEWAY_USER@ y el certificado de
+# /etc/kintsugi/gateway/ (cert.pem, key.pem), y apunta el usuario en
+# /etc/kintsugi/gateway.conf: el demonio solo acepta conexiones remotas de él.
+#
+# Cómo funciona: gateway/README.md de KintsugiWed
 [Unit]
-Description=Kintsugi gateway (web pages using the daemon with remote tokens)
-Requires=kintsugi.service
-After=kintsugi.service network-online.target
+Description=Kintsugi gateway (programs on other computers using the daemon with remote tokens)
+# Wants y no Requires: cada conexión abre la suya al socket, y con Requires
+# parar el demonio dejaría la pasarela parada.
+Wants=kintsugi.service
+After=kintsugi.service network.target
+StartLimitIntervalSec=60
+StartLimitBurst=4
 
 [Service]
 Type=simple
@@ -12,10 +25,28 @@ User=@KINTSUGI_GATEWAY_USER@
 ExecStart=@CMAKE_INSTALL_PREFIX@/bin/kintsugi-gateway --listen 0.0.0.0:7443 --cert /etc/kintsugi/gateway/cert.pem --key /etc/kintsugi/gateway/key.pem
 Restart=on-failure
 RestartSec=2
+TimeoutStopSec=10
+# Solo lee su certificado, escucha en un puerto alto y abre el socket del demonio.
 NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+UMask=0077
 
 [Install]
 WantedBy=multi-user.target

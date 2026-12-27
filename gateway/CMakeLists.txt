@@ -1,15 +1,26 @@
 # kintsugi-gateway: pasarela WebSocket entre programas de otras máquinas y el demonio
-# (README.md). Solo necesita OpenSSL.
-find_package(OpenSSL REQUIRED)
+# (README.md). Solo necesita OpenSSL (3.5 o posterior).
+find_package(OpenSSL 3.5 REQUIRED)   # 3.5: ML-KEM
 find_package(Threads REQUIRED)
 
-add_executable(kintsugi-gateway src/main.c src/websocket.c)
+add_executable(kintsugi-gateway src/main.c src/pair.c src/websocket.c)
 target_link_libraries(kintsugi-gateway PRIVATE OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
 target_compile_options(kintsugi-gateway PRIVATE -Wall -Wextra)
 install(TARGETS kintsugi-gateway RUNTIME DESTINATION bin)
 
-# Servicio (no se activa al instalar: ver kintsugi-gateway.dinit.in).
-if(UNIX AND NOT APPLE AND DEFINED KINTSUGI_INIT)
+# --- Servicio (Linux): se instala sin activar; lo pone en marcha `kintsugictl gateway setup` ---
+# KINTSUGI_INIT: dinit, systemd o none; por defecto, el sistema de inicio en marcha
+# (igual que en kit/vm/CMakeLists.txt de Kintsugi).
+if(UNIX AND NOT APPLE)
+    if(EXISTS "/run/dinitctl" OR EXISTS "/etc/dinit.d")
+        set(_kintsugi_init_auto dinit)
+    elseif(EXISTS "/run/systemd/system")
+        set(_kintsugi_init_auto systemd)
+    else()
+        set(_kintsugi_init_auto none)
+    endif()
+    set(KINTSUGI_INIT "${_kintsugi_init_auto}" CACHE STRING "Service to install: dinit, systemd or none")
+    set_property(CACHE KINTSUGI_INIT PROPERTY STRINGS dinit systemd none)
     set(KINTSUGI_GATEWAY_USER "kintsugi-gateway" CACHE STRING "User kintsugi-gateway runs as")
     # No en ${CMAKE_CURRENT_BINARY_DIR}/kintsugi-gateway: ahí está el ejecutable.
     configure_file(kintsugi-gateway.dinit.in ${CMAKE_CURRENT_BINARY_DIR}/kintsugi-gateway.dinit @ONLY)
@@ -19,12 +30,36 @@ if(UNIX AND NOT APPLE AND DEFINED KINTSUGI_INIT)
     elseif(KINTSUGI_INIT STREQUAL "systemd")
         install(FILES ${CMAKE_CURRENT_BINARY_DIR}/kintsugi-gateway.service DESTINATION lib/systemd/system)
     endif()
+    message(STATUS "Gateway service: ${KINTSUGI_INIT} (user ${KINTSUGI_GATEWAY_USER})")
 endif()
 
 # La pasarela de verdad con un demonio de mentira (no toca el del sistema).
 find_program(NODE_PROGRAM node)
 if(NODE_PROGRAM)
     add_test(NAME GatewayTests COMMAND ${NODE_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gateway.js $<TARGET_FILE:kintsugi-gateway>)
+endif()
+
+# Emparejar con un código, y que `remote` sigue igual: en Python, sin Node.
+add_executable(gateway_pair_test tests/pair_test.c src/pair.c)
+target_include_directories(gateway_pair_test PRIVATE src)
+target_link_libraries(gateway_pair_test PRIVATE OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
+target_compile_options(gateway_pair_test PRIVATE -Wall -Wextra)
+add_test(NAME GatewayPairUnit COMMAND gateway_pair_test)
+find_program(PYTHON3_PROGRAM python3)
+find_program(OPENSSL_PROGRAM openssl)
+if(PYTHON3_PROGRAM AND OPENSSL_PROGRAM)
+    add_test(NAME GatewayPair COMMAND ${PYTHON3_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/tests/pair.py $<TARGET_FILE:kintsugi-gateway> ${OPENSSL_PROGRAM})
+    set_tests_properties(GatewayPair PROPERTIES TIMEOUT 120)
+else()
+    message(STATUS "Sin python3 o sin openssl: no se prueba emparejar con la pasarela en marcha")
+endif()
+
+# El archivo del servicio que se instala con cada sistema de inicio.
+if(UNIX AND NOT APPLE)
+    foreach(init dinit systemd)
+        add_test(NAME GatewayInstall_${init} COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/install.sh
+            ${init} ${CMAKE_COMMAND} ${PROJECT_SOURCE_DIR} $<TARGET_FILE:kintsugi-gateway> ${CMAKE_C_COMPILER})
+    endforeach()
 endif()
 
 # Fuzzing de lo que llega de la red (clang), con KINTSUGI_SANITIZER=address:

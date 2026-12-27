@@ -3,8 +3,10 @@
 // suya al socket del demonio y la empieza con `remote TOKEN`: el demonio
 // comprueba el token y le da sus permisos y nada más. La pasarela no tiene
 // permisos propios ni decide qué orden vale; solo pasa líneas enteras.
+// Quien aún no tiene token puede empezar con `pair` y un código (pair.c).
 // Cómo funciona: README.md
 #define _GNU_SOURCE
+#include "pair.h"
 #include "websocket.h"
 #include <arpa/inet.h>
 #include <errno.h>
@@ -342,10 +344,27 @@ static bool abrir_remota(Conexion* c, const uint8_t* token, size_t len) {
     return c->remota;
 }
 
+// El primer mensaje es `pair`: contesta y cierra, sin dejar nada abierto con el demonio.
+static void emparejar(Conexion* c, const uint8_t* datos, size_t len) {
+    PairRespuesta r;
+    pair_atender(datos, len, c->ip, conectar_demonio, &r);
+    if (r.linea) enviar_trama(&c->canal, WS_TEXTO, r.linea, strlen(r.linea));
+    else enviar_error(&c->canal, r.codigo, r.error);
+    // Ni la prueba ni el token: solo el motivo y, si se emparejó, el nombre.
+    if (r.nombre[0]) registro("%s: %s \"%s\"", c->ip, r.motivo, r.nombre);
+    else registro("%s: pair: %s", c->ip, r.motivo);
+    enviar_cierre(&c->canal, r.cierre, r.motivo);
+    pair_soltar(&r);
+}
+
 // Un mensaje entero del navegador. false: cerrar.
 static bool mensaje(Conexion* c, const uint8_t* datos, size_t len) {
     if (!ws_utf8_valido(datos, len)) {
         enviar_cierre(&c->canal, 1007, "invalid UTF-8");
+        return false;
+    }
+    if (!c->remota && pair_es(datos, len)) {
+        emparejar(c, datos, len);
         return false;
     }
     if (!c->remota) return abrir_remota(c, datos, len);
@@ -591,7 +610,9 @@ static void ayuda(FILE* f) {
             "\n"
             "Lets pages with the web VM use the daemon (daemon.connect) through a WebSocket.\n"
             "Each connection starts with a remote token (kintsugictl remote add) and gets\n"
-            "its permissions and nothing more. kintsugid has to run with --gateway-user.\n"
+            "its permissions and nothing more. Another computer can get its token with a code\n"
+            "(kintsugictl remote pair here, kintsugictl remote connect there).\n"
+            "To set it up as a service: kintsugictl gateway setup\n"
             "\n"
             "Options:\n"
             "  --listen HOST:PORT     where to listen (127.0.0.1:7443; port 0: any free port)\n"
@@ -610,6 +631,17 @@ static int entero(const char* texto, int min, int max) {
     char* fin = NULL;
     long v = strtol(texto, &fin, 10);
     return fin && fin != texto && !*fin && v >= min && v <= max ? (int)v : -1;
+}
+
+// TLS 1.3 y nada anterior, con AES-256 o ChaCha20 y un acuerdo de claves híbrido (curva elíptica
+// más ML-KEM): lo que se grabe hoy no lo abre mañana un ordenador cuántico. Igual que en el cliente
+// (kit/vm/src/remoto/remoto.c de Kintsugi).
+#define TLS_GRUPOS "SecP384r1MLKEM1024:X25519MLKEM768"
+#define TLS_CIFRADOS "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256"
+
+static bool tls_fuerte(SSL_CTX* ctx) {
+    return SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION) == 1 && SSL_CTX_set1_groups_list(ctx, TLS_GRUPOS) == 1 &&
+           SSL_CTX_set_ciphersuites(ctx, TLS_CIFRADOS) == 1;
 }
 
 int main(int argc, char** argv) {
@@ -678,13 +710,20 @@ int main(int argc, char** argv) {
     }
     if (cfg.cert) {
         ctx_tls = SSL_CTX_new(TLS_server_method());
-        if (!ctx_tls || !SSL_CTX_set_min_proto_version(ctx_tls, TLS1_2_VERSION) ||
-            SSL_CTX_use_certificate_chain_file(ctx_tls, cfg.cert) != 1 ||
+        if (!ctx_tls || !tls_fuerte(ctx_tls)) {
+            fprintf(stderr, "kintsugi-gateway: cannot start TLS 1.3 with ML-KEM (OpenSSL 3.5 or later is needed)\n");
+            return 1;
+        }
+        if (SSL_CTX_use_certificate_chain_file(ctx_tls, cfg.cert) != 1 ||
             SSL_CTX_use_PrivateKey_file(ctx_tls, cfg.clave, SSL_FILETYPE_PEM) != 1 ||
             SSL_CTX_check_private_key(ctx_tls) != 1) {
             unsigned long e = ERR_get_error();
             fprintf(stderr, "kintsugi-gateway: could not load the certificate: %s\n",
                     e ? ERR_reason_error_string(e) : "unknown error");
+            return 1;
+        }
+        if (!pair_huella(ctx_tls)) {
+            fprintf(stderr, "kintsugi-gateway: could not read the certificate\n");
             return 1;
         }
     }

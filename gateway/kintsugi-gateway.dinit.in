@@ -1,21 +1,26 @@
-# Servicio de dinit para kintsugi-gateway: deja que páginas con la VM web
-# usen el demonio (daemon.connect) con tokens remotos. No viene activado.
+# Servicio de dinit para kintsugi-gateway: deja que programas de otros equipos
+# usen el demonio (daemon.connect) con tokens remotos. Se instala sin activar:
 #
-# 1. Certificado y clave en /etc/kintsugi/gateway/ (cert.pem, key.pem),
-#    legibles por el usuario @KINTSUGI_GATEWAY_USER@.
-# 2. El demonio acepta conexiones remotas solo de ese usuario: añadir
-#    --gateway-user @KINTSUGI_GATEWAY_USER@ a la orden del servicio kintsugi.
-# 3. sudo dinitctl enable kintsugi-gateway
-#    kintsugictl remote add phone --allow "state.read home.*"
+#   kintsugictl gateway setup      # usuario, certificado y arrancar con el PC
+#   kintsugictl gateway status
+#   kintsugictl gateway off
 #
-# Cómo funciona: README.md
+# `setup` crea el usuario @KINTSUGI_GATEWAY_USER@ y el certificado de
+# /etc/kintsugi/gateway/ (cert.pem, key.pem), y apunta el usuario en
+# /etc/kintsugi/gateway.conf: el demonio solo acepta conexiones remotas de él.
+#
+# Cómo funciona: gateway/README.md de KintsugiWed
 
 type                   = process
 command                = @CMAKE_INSTALL_PREFIX@/bin/kintsugi-gateway --listen 0.0.0.0:7443 --cert /etc/kintsugi/gateway/cert.pem --key /etc/kintsugi/gateway/key.pem
 run-as                 = @KINTSUGI_GATEWAY_USER@
-depends-on             = kintsugi
+# Arranca el demonio, pero no se para con él: cada conexión abre la suya al
+# socket, y con `depends-on` parar el demonio dejaría la pasarela parada.
+waits-for              = kintsugi
 restart                = on-failure
 restart-delay          = 2
+restart-limit-count    = 3
+restart-limit-interval = 60
 stop-timeout           = 10
 log-type               = buffer
 log-buffer-size        = 65536

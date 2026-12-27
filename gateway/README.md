@@ -14,22 +14,67 @@ programa .pz     ──wss://casa:7443/──▶  kintsugi-gateway  ──socket
 
 ## Ponerla en marcha
 
-1. El demonio, con el usuario de la pasarela:
-   `kintsugid --user kintsugi --gateway-user kintsugi-gateway` (añadirlo a
-   la orden del servicio `kintsugi`). Sin esa opción no acepta conexiones
-   remotas.
-2. Un certificado TLS y su clave en `/etc/kintsugi/gateway/` (`cert.pem`,
-   `key.pem`), legibles por `kintsugi-gateway`.
-3. `sudo dinitctl enable kintsugi-gateway` (o `systemctl enable
-   kintsugi-gateway`). Los servicios se instalan sin activar.
-4. Un token: `kintsugictl remote add phone --allow "state.read home.*"
-   --allow "state.write home.light" --expires 30d`. Se imprime **una sola
-   vez**; `kintsugictl remote list` lista los que hay (sin el token) y
-   `kintsugictl remote remove phone` lo revoca y cierra sus conexiones.
+El servicio (dinit o systemd, el que use el equipo) se instala con el
+programa y **sin activar**. Lo configura una orden, que pide la contraseña:
+
+```sh
+kintsugictl gateway setup      # usuario, certificado, y arrancar con el PC
+kintsugictl gateway status
+kintsugictl gateway off
+```
+
+`setup` crea el usuario `kintsugi-gateway`, el certificado y su clave
+(`/etc/kintsugi/gateway/cert.pem` y `key.pem`) y apunta ese usuario en
+`/etc/kintsugi/gateway.conf` (`gateway_user = kintsugi-gateway`): el
+demonio lo lee al arrancar y solo acepta conexiones remotas de él.
+`kintsugid --gateway-user NOMBRE` hace lo mismo y gana.
+
+El servicio arranca el demonio si hace falta, pero no se para con él: cada
+conexión abre la suya al socket, y al volver el demonio todo sigue. Escucha
+en toda la red (`0.0.0.0:7443`).
+
+Cada equipo que se conecta necesita un token. Hay dos formas de dárselo: con
+un código (lo siguiente) o a mano, con `kintsugictl remote add phone --allow
+"state.read home.*" --allow "state.write home.light" --expires 30d`, que lo
+imprime **una sola vez**. `kintsugictl remote list` lista los que hay (sin el
+token) y `kintsugictl remote remove phone` lo revoca y cierra sus conexiones.
 
 Un token remoto solo puede llevar `state.read`, `state.write`,
 `state.delete` (alcance: claves como `home.*`) y `modules.use` (alcance:
 módulos). Caduca como mucho al año.
+
+## Emparejar con un código
+
+```sh
+kintsugictl remote pair laptop --allow "modules.use fileshare"   # aquí: enseña un código
+kintsugictl remote connect 192.168.1.20                          # en el otro equipo: lo pide
+```
+
+El otro equipo recibe el token y el certificado, y desde ahí todo va como con
+cualquier token. El código vale una vez y 10 minutos, y a los 5 fallos se anula.
+
+El código no viaja. El primer mensaje es `pair NONCE PROOF`: la prueba es un
+HMAC-SHA256 hecho con el código sobre la huella (SHA-256) del certificado que
+vio el cliente y un número al azar. La pasarela comprueba que esté bien
+formado, le añade la huella de **su** certificado y manda `pair FP NONCE
+PROOF` al demonio en una conexión aparte; su respuesta vuelve tal cual (el
+token y otra prueba, que demuestra al cliente que habla con quien tiene el
+código) y se cierra todo. Si alguien se pone en medio con otro certificado, la
+huella no coincide y no hay token.
+
+- Hace falta TLS (`--cert` y `--key`): sin él, error `pair`. Tampoco vale con
+  un proxy delante que ponga su propio certificado: ahí, `remote add`.
+- TLS 1.3 siempre, con AES-256-GCM o ChaCha20-Poly1305 y un acuerdo de claves híbrido con
+  ML-KEM (`SecP384r1MLKEM1024` o `X25519MLKEM768`). Lo que no lo tenga (OpenSSL anterior a
+  3.5, aparatos antiguos) no conecta; un proxy TLS delante también tiene que ofrecerlo.
+- La huella se calcula al arrancar: si cambia el certificado, hay que reiniciar
+  la pasarela.
+- Cada dirección tiene **4 intentos fallidos cada 10 minutos** (error `limit`),
+  uno menos de los que anulan un código: así un solo equipo no puede gastarlo.
+  Los que salen bien, los mal formados y los que no llegan al demonio no
+  cuentan. Quien tenga varias direcciones sí puede anular un código, pero no
+  consigue entrar: se hace otro.
+- El registro dice quién emparejó o por qué no; nunca la prueba ni el token.
 
 ## Desde otra máquina con kintsugictl (la VM de C)
 
@@ -76,7 +121,10 @@ permissions}`) y `daemon.close()` (vuelve al demonio local).
 
 ## Qué hace con cada mensaje
 
-- El primero tiene que ser el token (base64; también vale `remote TOKEN`),
+- `pair NONCE PROOF` como primer mensaje: ver «Emparejar con un código».
+  Contesta una vez y cierra (1000 si salió bien, 1008 si no, 1011 si el
+  demonio no está o no contesta en 10 s); lo que venga detrás no se mira.
+- Si no, el primero tiene que ser el token (base64; también vale `remote TOKEN`),
   en 30 s. La pasarela abre su conexión al demonio y le manda `remote
   TOKEN`; la respuesta vuelve tal cual. Si el demonio lo niega, cierra con
   1008.
@@ -95,6 +143,8 @@ permissions}`) y `daemon.close()` (vuelve al demonio local).
   UTF-8), del lado del servidor. Lo prueba `GatewayFuzz` (`tests/fuzz/`), que
   solo está con `-DKINTSUGI_GATEWAY_FUZZ=ON` y Clang. El cliente en C (plugin `daemon` y
   `kintsugictl remote check`) es de Kintsugi: `kit/vm/src/remoto/`.
+- `src/pair.c`: emparejar con un código: el formato, la huella, los intentos por
+  dirección y la conexión con el demonio.
 - `src/main.c`: opciones, TLS (OpenSSL), un hilo por conexión, límites.
 - En el demonio (Kintsugi): `kit/vm/src/demonio/protocolo.c` (orden `remote` y lo que
   puede una conexión remota) y `token.c` (tokens remotos).
@@ -107,6 +157,14 @@ Desde la carpeta de KintsugiWed (necesita OpenSSL):
 cmake --preset debug-asan && cmake --build --preset debug-asan && ctest --preset debug-asan
 ```
 
-`GatewayTests` (`tests/run_gateway.js`) arranca la pasarela con un demonio de
-mentira en una carpeta temporal: el token, las órdenes, los mensajes que se
-rechazan y `/health`. No toca el demonio del sistema.
+Ninguna toca el demonio ni los servicios del sistema:
+
+- `GatewayTests` (`tests/run_gateway.js`): la pasarela con un demonio de
+  mentira en una carpeta temporal: el token, las órdenes, los mensajes que se
+  rechazan y `/health`.
+- `GatewayPair` (`tests/pair.py`, con `python3` y `openssl`): lo mismo con TLS y un
+  certificado temporal: emparejar, sus errores y límites, y que el token sigue igual.
+- `GatewayPairUnit` (`tests/pair_test.c`): el formato exacto y cuándo se olvida un intento.
+- `GatewayInstall_dinit` y `GatewayInstall_systemd` (`tests/install.sh`): el archivo que
+  se instala con cada sistema de inicio (`-DKINTSUGI_INIT=dinit`, `systemd` o
+  `none`; por defecto, el que esté en marcha).
