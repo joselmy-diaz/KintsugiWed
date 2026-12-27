@@ -4,6 +4,7 @@
 //   lib/programs.pz  los programas y las apps, y compilarlos
 //   lib/modules.pz   sus módulos, que corren aquí
 //   lib/sessions.pz  quién entra y /_control
+//   lib/account.pz   entrar con nombre y contraseña
 //   lib/pages.pz     el HTML
 !# import "fs"
 !# import "http"
@@ -13,6 +14,7 @@
 !# import "./lib/programs.pz" in Programs
 !# import "./lib/modules.pz" in Modules
 !# import "./lib/sessions.pz" in Sessions
+!# import "./lib/account.pz" in Account
 !# import "./lib/pages.pz" in Pages
 
 var USAGE = "usage: kintsugi-web APP.pz|DIR... [options]\n" +
@@ -25,8 +27,10 @@ var USAGE = "usage: kintsugi-web APP.pz|DIR... [options]\n" +
     "                      as you, through their modules\n" +
     "  --hours N           how long the session lasts with --computer or --apps (12, at most 24)\n" +
     "  --kintsugictl PATH  the compiler (kintsugictl)\n\n" +
-    "The link again, later: kintsugictl web link\n";
+    "The link again, later: kintsugictl web link\n" +
+    "Who can log in with a name and a password: kintsugictl web user\n";
 
+var MAX_FORM = 8192;
 var MAX_CALL = 33554432;   // un archivo entero, o lo que quedó sin guardar en un editor
 var TEXT = "text/plain; charset=utf-8";
 var HTML = "text/html; charset=utf-8";
@@ -180,6 +184,8 @@ function enter(r) {
     var parts = r.path.split("/");
     while (parts.length > 1 && parts[0] == "") { parts.shift(); }
     var to = "/" + parts.map(p => http.escape(p)).join("/") + (rest.length > 0 ? "?" + rest.join("&") : "");
+    // La primera vez que lo abre una persona (no un programa), que elija con qué entrar.
+    if (r.method == "GET" && (r.headers["accept"] ?? "").includes("text/html") && !Account.exists()) { to = "/_account?to=" + http.escape(to); }
     // El mismo navegador, la misma.
     var cookie = Sessions.find(r.headers["cookie"])?.cookie ?? Sessions.create(r.headers["user-agent"]);
     var more = {"Set-Cookie": cookie + "; Path=/; HttpOnly; SameSite=Strict"};
@@ -192,6 +198,51 @@ function enter(r) {
     }
     return true;
 }
+
+// /_login, y /_account con sesión (o null). false si no es una de ellas.
+function account_answer(r, session) {
+    var login = r.path == "/_login", known = Account.exists();
+    if (!login && !(session != null && r.path == "/_account")) { return false; }
+    if (r.method == "GET" || r.method == "HEAD") {
+        var next = Account.inside(Account.fields(r.query).to);
+        if (login && session != null) { reply(r, 303, TEXT, "", {Location: next}); }
+        else { form_page(r, 200, login ? Pages.login(known, "", "", next) : Pages.account(known, "", "", next)); }
+        return true;
+    }
+    if (r.method != "POST") { reply(r, 405, TEXT, "method not allowed\n"); return true; }
+    // Que otra página no pueda mandar el formulario.
+    if (r.headers["x-kintsugi-http"] != null || r.headers["origin"] != "http://" + r.headers["host"] || r.headers["content-type"] != "application/x-www-form-urlencoded") {
+        reply(r, 403, TEXT, "forbidden\n");
+        return true;
+    }
+    if (r.length == null) { reply(r, 411, TEXT, "bad form\n"); return true; }
+    if (r.length > MAX_FORM) { reply(r, 413, TEXT, "bad form\n"); return true; }
+    var body = await http.body(r);
+    if (body == null) { return true; }   // ya contestado
+    var f = Account.fields(body), to = Account.inside(f.to);
+    if (f.name == null || f.password == null || f.do == null) { reply(r, 400, TEXT, "bad form\n"); }
+    else if (login) {
+        var said = await Account.check(f.name, f.password);
+        if (said == "ok") { reply(r, 303, TEXT, "", {"Set-Cookie": Sessions.create(r.headers["user-agent"]) + "; Path=/; HttpOnly; SameSite=Strict", Location: to}); }
+        else if (said == "wait") { form_page(r, 429, Pages.login(known, f.name, "Too many tries. Wait a minute.", to)); }
+        else if (said == "wrong") { form_page(r, 403, Pages.login(known, f.name, "Wrong name or password", to)); }
+        else { form_page(r, 500, Pages.login(known, f.name, "The password could not be checked: is kintsugictl up to date?", to)); }
+    }
+    else if (f.do == "out") {
+        Sessions.close(session.id);
+        reply(r, 303, TEXT, "", {"Set-Cookie": session.cookie.split("=")[0] + "=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0", Location: "/_login"});
+    }
+    // Solo la primera, y no desde un navegador al que se le quitó algo: entrando con ella lo tendría.
+    else if (known || (!session.allow.apps && (options.apps || options.computer))) { form_page(r, 403, Pages.account(known, f.name, "This browser cannot create an account", to)); }
+    else {
+        var made = await Account.create(f.name, f.password);
+        if (made.error == "") { reply(r, 303, TEXT, "", {Location: to}); }
+        else { form_page(r, made.known ? 400 : 500, Pages.account(Account.exists(), f.name, made.error, to)); }
+    }
+    return true;
+}
+// Con `no-referrer`, el navegador mandaría "Origin: null" con el formulario.
+function form_page(r, status, body) { reply(r, status, HTML, body, {"Referrer-Policy": "same-origin"}); }
 
 // ¿Está esa palabra en la lista de la cabecera?
 function has_word(value, word) { return (value ?? "").toLowerCase().split(",").some(w => w.trim() == word); }
@@ -210,7 +261,12 @@ function answer(r) {
     }
     if (enter(r)) { return; }
     var session = Sessions.find(r.headers["cookie"]);
-    if (session == null) { reply(r, 403, HTML, Pages.no_session()); return; }
+    if (await account_answer(r, session)) { return; }
+    if (session == null) {
+        var here = r.method == "GET" && !r.query.includes("key=") ? Account.inside(r.path.split("/").map(p => http.escape(p)).join("/") + (r.query != "" ? "?" + r.query : "")) : "/";
+        form_page(r, 403, Pages.login(Account.exists(), "", "", here));
+        return;
+    }
     // /_web/[~VERSIÓN/]PARTE/src/...: solo el código que carga la página.
     var parts = r.path.split("/"), forever = false;
     if (parts[1] == "_web" && (parts[2] ?? "").startsWith("~")) {
@@ -294,6 +350,8 @@ function started(s) {
     for (i, p in given.slice(0, 20)) { said += (i == 0 ? "Then:" : "     ") + " http://127.0.0.1:" + port + p.url + "\n"; }
     if (as_you) { said += "Whoever has that key " + (options.computer ? "uses this computer" : "uses your apps") + " as you, for " + options.hours + " h\n"; }
     if (managed) { said += "Sessions: Kintsugi Settings, Web sessions. The link again: kintsugictl web link\n"; }
+    said += Account.exists() ? "Without the link: with your name and password (kintsugictl web user)\n"
+        : "To log in with a name and a password: open the link, or kintsugictl web user add NAME\n";
     console.write(said + "(Ctrl+C stops it)\n");
     if (options.open) { open_browser(Sessions.link()); }
 }
@@ -304,6 +362,7 @@ web = find_web();
 if (env("KINTSUGI_REMOTE")) { console.stderr("kintsugi-web: KINTSUGI_REMOTE is not used: the pages have no WebSockets"); }
 work = fs.temp_dir("kintsugi-web-") ?? "";
 if (work == "") { fail("no temporary folder"); }
+Account.begin(options.kintsugictl);
 failure = Programs.open(options.paths, {apps: options.apps, kintsugictl: options.kintsugictl, web: web, work: work});
 if (failure != null) { fail(failure); }
 

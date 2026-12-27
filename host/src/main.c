@@ -37,7 +37,8 @@ static const char USAGE[] =
     "                      as you, through their modules\n"
     "  --hours N           how long the session lasts with --computer or --apps (12, at most 24)\n"
     "  --kintsugictl PATH  the compiler (kintsugictl)\n\n"
-    "The link again, later: kintsugictl web link\n";
+    "The link again, later: kintsugictl web link\n"
+    "Who can log in with a name and a password: kintsugictl web user\n";
 
 // Host: que un nombre de fuera apuntado a 127.0.0.1 no valga.
 static bool right_host(const char* name) {
@@ -258,6 +259,8 @@ int main(int argc, char** argv) {
     if (site) site_print();
     if (as_you) printf("Whoever has that key %s as you, for %g h\n", host.computer ? "uses this computer" : "uses your apps", hours);
     if (managed) printf("Sessions: Kintsugi Settings, Web sessions. The link again: kintsugictl web link\n");
+    if (!open) printf(account_exists() ? "Without the link: with your name and password (kintsugictl web user)\n"
+                                       : "To log in with a name and a password: open the link, or kintsugictl web user add NAME\n");
     printf("(Ctrl+C stops it)\n");
     fflush(stdout);
     if (browser) open_browser(link);

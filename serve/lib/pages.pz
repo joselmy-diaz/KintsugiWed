@@ -1,6 +1,6 @@
 // El HTML de las páginas. Aquí solo se escribe texto: el código, las cabeceras y contestar,
 // en main.pz. Todo lo que no está escrito en este archivo pasa por html(), uri() o script().
-!# export home, plain_home, program, message, missing, no_session, broken, allow
+!# export home, plain_home, program, message, missing, login, account, broken, allow
 !# import "http"
 
 var STYLE = "html,body{margin:0;height:100%;background:#15191f;color:#e6e6e6;font:16px system-ui}main{max-width:40em;margin:0 auto;padding:3em 1em}\n" +
@@ -29,8 +29,32 @@ function message(status, title, text) {
 
 function missing() { return page("Not found", "<main><h1>Not found</h1><p><a href=\"/\">All the programs</a></main>"); }
 
-function no_session() {
-    return page("Kintsugi", "<main><h1>Kintsugi</h1><p>This browser has no session, or it was closed. Open the link with <code>?key=</code> that kintsugi-web printed when it started, or the one that <code>kintsugictl web link</code> shows.</main>");
+// ---- entrar (host/src/account.c da lo mismo). `known`: si hay alguna cuenta.
+var FORM_STYLE = "<style>form{display:grid;gap:.8em;max-width:22em;margin:1.5em 0}label{display:grid;gap:.3em;color:#98a2b3}" +
+    "input,button{font:inherit;padding:.7em;border-radius:8px;border:1px solid #2b323d;background:#1c222b;color:#e6e6e6}" +
+    "button{background:#e2b23a;color:#15191f;border-color:#e2b23a;cursor:pointer}[role=alert]{color:#ff8a80}</style>\n";
+
+function form(action, name, password_kind, button, to) {
+    return "<form method=\"post\" action=\"" + action + "\"><label>Name<input name=\"name\" value=\"" + html(name) +
+        "\" autocomplete=\"username\" autocapitalize=\"none\" maxlength=\"40\" required autofocus></label>" +
+        "<label>Password<input name=\"password\" type=\"password\" autocomplete=\"" + password_kind + "\" maxlength=\"200\" required></label><input type=\"hidden\" name=\"to\" value=\"" +
+        html(to) + "\"><button>" + button + "</button></form>";
+}
+function problem(error) { return error == "" ? "" : "<p role=\"alert\">" + html(error); }
+
+function login(known, name, error, to) {
+    var body = known ? problem(error) + form("/_login", name, "current-password", "Log in", to) +
+            "<p>Without the password: open the link that <code>kintsugictl web link</code> shows in this computer."
+        : "<p>This browser has no session, or it was closed. Open the link with <code>?key=</code> that kintsugi-web printed when it started, or the one that <code>kintsugictl web link</code> shows." +
+            "<p>There you can choose a name and a password to log in without the link.";
+    return page("Kintsugi", "<main><h1>Kintsugi</h1>" + body + "</main>", FORM_STYLE);
+}
+function account(known, name, error, to) {
+    var body = known ? "<h1>Account</h1><p>You can log in with a name and a password. To add or remove them, in this computer: <code>kintsugictl web user</code>" +
+            "<form method=\"post\" action=\"/_account\"><input type=\"hidden\" name=\"do\" value=\"out\"><button>Log out</button></form><p><a href=\"/\">All the programs</a>"
+        : "<h1>Create your account</h1><p>Choose a name and a password: next time you log in with them, without the link. Whoever knows them uses this computer as you." +
+            problem(error) + form("/_account", name, "new-password", "Create the account", to) + "<p><a href=\"" + html(to) + "\">Not now</a>";
+    return page("Kintsugi", "<main>" + body + "</main>", FORM_STYLE);
 }
 
 // Un programa que no compila. `p.installed`: una app, y se dice qué hacer. p.file null: no está su código.
@@ -70,7 +94,7 @@ function plain_home(session, given, apps) {
             a.icon ? "<img src=\"/_icon/" + uri(a.name) + "\" alt=\"\">" : letter(a.title), a.title, a.name));
         body += apps.length > 0 ? "<div class=\"grid\">" + cards.join("") + "</div>" : "<p>No apps are installed (kintsugictl install)";
     }
-    return page("Kintsugi", body + "</main>");
+    return page("Kintsugi", body + "<h2>Session</h2><p><a href=\"/_account\">Account</a></main>");
 }
 
 // Un programa con su nombre va antes.

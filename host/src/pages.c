@@ -189,7 +189,7 @@ static void home(int fd, const Request* r, const Session* s, const Installed* li
         }
         if (count) buf_text(&b, "</div>");
     }
-    buf_text(&b, "</main>");
+    buf_text(&b, "<h2>Session</h2><p><a href=\"/_account\">Account</a></main>");
     page(fd, r, 200, "Kintsugi", b.data);
     buf_free(&b);
 }
@@ -213,6 +213,15 @@ static bool enter(int fd, const Request* r) {
         buf_text(&to, "/");
         buf_add(&to, r->target + skip, strcspn(r->target + skip, "?"));
         if (rest.len) buf_text(&to, rest.data);
+        // La primera vez que lo abre una persona (no un programa), que elija con qué entrar.
+        const char* accept = request_header(r, "Accept");
+        if (accept && strstr(accept, "text/html") && strcmp(r->method, "GET") == 0 && !account_exists()) {
+            Buf first = { 0 };
+            buf_text(&first, "/_account?to=");
+            buf_uri(&first, to.data);
+            buf_free(&to);
+            to = first;
+        }
         Session s;   // el mismo navegador, la misma
         if (!sessions_find(r->cookie, &s)) sessions_create(r->agent, s.cookie, sizeof s.cookie);
         buf_printf(&headers, "Set-Cookie: %s; Path=/; HttpOnly; SameSite=Strict\r\n", s.cookie);
@@ -296,9 +305,10 @@ void pages_answer(int fd, Request* r) {
     if (!open && enter(fd, r)) return;
     Session s = { 0 };
     if (!open && !sessions_find(r->cookie, &s)) {
-        page(fd, r, 403, "Kintsugi", "<main><h1>Kintsugi</h1><p>This browser has no session, or it was closed. Open the link with <code>?key=</code> that kintsugi-web printed when it started, or the one that <code>kintsugictl web link</code> shows.</main>");
+        if (!account_answer(fd, r, NULL)) account_closed(fd, r);
         return;
     }
+    if (!open && account_answer(fd, r, &s)) return;
     char dir[PATH_MAX];
     const char* code = web_code(r->path, dir, sizeof dir);
     if (code) { file_in(fd, r, dir, code, NULL); return; }

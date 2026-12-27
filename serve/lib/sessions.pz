@@ -1,7 +1,7 @@
 // Quién entra: el enlace con la clave, las sesiones (una por navegador, en su cookie), y
 // el control que usan Kintsugi Settings y `kintsugictl web link`. Ninguna función espera
 // (await): cada una acaba antes de que empiece otra petición.
-!# export start, link, opens, find, create, user_token, set_user, control, publish, unpublish
+!# export start, link, opens, find, create, close, user_token, set_user, control, publish, unpublish
 !# import "fs"
 !# import "http"
 

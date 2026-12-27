@@ -4,6 +4,7 @@
 //   main.c      opciones, arranque y fin
 //   util.c      textos que crecen, escapes, archivos y procesos
 //   sessions.c  quién entra: el enlace, las sesiones y /_control
+//   account.c   entrar con nombre y contraseña (/_login y /_account)
 //   http.c      leer peticiones y contestar
 //   pages.c     las páginas y sus archivos
 //   apps.c      los programas dados y las apps instaladas
@@ -64,12 +65,22 @@ bool sessions_key_opens(const char* key);
 bool sessions_find(const char* cookies, Session* out);
 /** Una nueva; `cookie` recibe NOMBRE=VALOR. */
 void sessions_create(const char* agent, char* cookie, size_t size);
+void sessions_close(const char* id);
 /** Contesta a /_control...; da el código HTTP y deja el JSON en `out`. */
 int sessions_control(const char* method, const char* path, const char* authorization, bool from_page, Buf* out);
 
+// ---- account.c
+
+typedef struct Request Request;
+bool account_exists(void);                               // ¿hay alguna cuenta?
+/** La respuesta a quien no tiene sesión: el formulario para entrar. */
+void account_closed(int fd, const Request* r);
+/** /_login, y /_account con sesión (`s`, o NULL). false si no es una de ellas. */
+bool account_answer(int fd, Request* r, const Session* s);
+
 // ---- http.c
 
-typedef struct {
+struct Request {
     char* head;             // la petición, partida en textos
     const char *method, *target, *host, *origin, *cookie, *agent, *authorization, *fetch_site, *type, *length,
         *from_http;         // la marca del plugin http de un programa (vm/src/plugins/http.js)
@@ -79,7 +90,7 @@ typedef struct {
     char* path;             // sin la pregunta y sin %XX
     const char* query;      // lo de detrás de ?, o ""
     Buf rest;               // lo que llegó detrás de la cabecera
-} Request;
+};
 
 bool request_read(int fd, Request* r);      // false: ya se contestó o se fue
 /** El cuerpo entero en r->rest, de `max` bytes como mucho. Da 0, o el código HTTP del error. */

@@ -44,7 +44,8 @@ kintsugi-web carpeta/ --apps             # y las apps instaladas (host/README.md
 
 Compila los programas al abrir la página (recargar enseña los cambios). La
 primera vez se entra con la clave que imprime (`?key=...`); después basta la
-dirección corta, hasta que el servidor se para o la sesión caduca. Cada navegador
+dirección corta, hasta que el servidor se para o la sesión caduca. Esa primera vez se puede
+elegir un nombre y una contraseña para entrar después sin la clave (`kintsugictl web user`). Cada navegador
 tiene su sesión: en Kintsugi Settings, «Web sessions», se ve qué usa cada una, se
 le quitan las apps, se cierra y se saca un enlace nuevo
 (`host/src/sessions.c`). Escucha solo en 127.0.0.1. Las páginas

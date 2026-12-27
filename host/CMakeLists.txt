@@ -10,7 +10,7 @@ file(GLOB_RECURSE page_files CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/vm/src/* ${
 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/parts.h
     COMMAND ${CMAKE_COMMAND} -DSOURCE=${PROJECT_SOURCE_DIR} -DOUT=${CMAKE_CURRENT_BINARY_DIR}/parts.h -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/parts.cmake
     DEPENDS ${page_files} get.pz cmake/parts.cmake VERBATIM)
-add_executable(kintsugi-web ${CMAKE_CURRENT_BINARY_DIR}/parts.h src/parts.c src/main.c src/util.c src/sessions.c src/http.c src/apps.c src/pages.c src/modules.c src/worker.c src/site.c)
+add_executable(kintsugi-web ${CMAKE_CURRENT_BINARY_DIR}/parts.h src/parts.c src/main.c src/util.c src/sessions.c src/account.c src/http.c src/apps.c src/pages.c src/modules.c src/worker.c src/site.c)
 target_link_libraries(kintsugi-web PRIVATE OpenSSL::Crypto Threads::Threads)
 target_compile_definitions(kintsugi-web PRIVATE KINTSUGI_WEB_SOURCE="${PROJECT_SOURCE_DIR}" KINTSUGI_WEB_DEFAULT_URL="${KINTSUGI_WEB_URL}")
 target_include_directories(kintsugi-web PRIVATE ${CMAKE_CURRENT_BINARY_DIR})

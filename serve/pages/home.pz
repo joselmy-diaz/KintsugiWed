@@ -49,6 +49,7 @@ function App() {
                 <Group title="Programs" list={programs}/>
                 <Group title="Installed apps" list={apps}/>
                 {given.apps != null && given.apps.length == 0 && <text text-[#98a2b3]>No apps are installed (kintsugictl install)</text>}
+                <text href="/_account" id="account" text-[15] text-[#e2b23a]>Account</text>
                 {all > 0 && programs.length + apps.length == 0 && <text text-[#98a2b3]>Nothing is called like that</text>}
             </column>
         </row></scroll>

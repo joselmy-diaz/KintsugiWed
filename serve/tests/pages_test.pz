@@ -68,5 +68,5 @@ t.test("why it does not open", () => {
     t.ok(pages.broken(program({installed: true}), "line 1").includes("cannot run in the browser"));
     var gone = pages.broken({name: "old", title: "Old", installed: true}, null);
     t.ok(gone.includes("Install it again"));
-    t.ok(pages.no_session().includes("kintsugictl web link") && pages.missing().includes("Not found"));
+    t.ok(pages.login(false, "", "", "/").includes("kintsugictl web link") && pages.missing().includes("Not found"));
 });

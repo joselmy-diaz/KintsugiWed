@@ -128,6 +128,12 @@ void sessions_create(const char* agent, char* cookie, size_t size) {
     pthread_mutex_unlock(&lock);
 }
 
+void sessions_close(const char* id) {
+    pthread_mutex_lock(&lock);
+    close_entry(id);
+    pthread_mutex_unlock(&lock);
+}
+
 // ---------------------------------------------------------------- el control
 
 // "Firefox on Linux": para reconocerla; lo dice el propio navegador.

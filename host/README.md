@@ -64,5 +64,8 @@ programa en el navegador. Sin JavaScript no se ve, y a los buscadores les cuesta
   el `.kbc` y los módulos, nunca. Las imágenes de una app instalada llevan su versión en la
   dirección (`?v=`, `version_of` en `src/pages.c`): no se vuelve a preguntar por ellas hasta reinstalarla. Prueba: `WebCache`.
 
-Pruebas: `WebHost` (páginas, apps y sesiones), `WebCache`, `WebNoSockets` y `WebDownload`, en
+- `/_login` y `/_account` (`src/account.c`): entrar con nombre y contraseña, crear la primera cuenta y salir. Las
+  contraseñas las comprueba `kintsugictl web user check --stdin`, de una en una; aquí se cuentan los fallos.
+
+Pruebas: `WebHost` (páginas, apps y sesiones), `WebLogin` (entrar con contraseña; vale también para `serve/`: `node host/tests/login.js kintsugictl serve/kintsugi-web`), `WebCache`, `WebNoSockets` y `WebDownload`, en
 `tests/`; y `WebModules` y `WebHostSite`, las de `modules/` y `site/` con este servidor. Node solo hace falta para pasarlas.
