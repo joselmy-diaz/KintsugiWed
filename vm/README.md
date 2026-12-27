@@ -76,6 +76,8 @@ Límites que vienen de JavaScript (un solo hilo y sin bloquear):
   Fuera de eso (`await` en el programa y en sus funciones) funciona igual
   que en C.
 - `vm.run` y `vm.state` (VMs en otros hilos) no están.
+- Un entero de más de 2^53 no es exacto (en C lo es hasta 64 bits):
+  `9007199254740993` es ya `9007199254740992` al cargar el programa.
 - Un número decimal con valor entero (`2.0`) se trata como entero: solo
   cambia cómo se imprime dentro de un arreglo a partir de 1e6.
 
