@@ -1,21 +1,21 @@
-// kintsugi-gateway: la pasarela entre páginas web (la VM en JavaScript con
-// `daemon.connect`) y el demonio kintsugid. Cada conexión WebSocket abre la
+// kintsugi-gateway: la pasarela entre los programas de otros equipos
+// (`daemon.connect`) y el demonio kintsugid. Cada conexión WebSocket abre la
 // suya al socket del demonio y la empieza con `remote TOKEN`: el demonio
 // comprueba el token y le da sus permisos y nada más. La pasarela no tiene
 // permisos propios ni decide qué orden vale; solo pasa líneas enteras.
 // Quien aún no tiene token puede empezar con `pair` y un código (pair.c).
 // Cómo funciona: README.md
 #define _GNU_SOURCE
+#include "canal.h"
 #include "pair.h"
 #include "websocket.h"
 #include <arpa/inet.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
-#include <openssl/err.h>
-#include <openssl/ssl.h>
+#include <fcntl.h>
+#include <openssl/x509.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -25,15 +25,26 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
 #define SOCKET_DEMONIO "/run/kintsugi/kintsugi.sock"
-#define TOKEN_MAX (24u * 1024)            // en base64
+#define TOKEN_MAX 4096                    // en base64, como en el cliente
 #define RESPUESTA_MAX (2u * 1024 * 1024)  // una línea del demonio (KLINEA_MAX y algo)
 #define ORIGENES_MAX 16
 #define MENSAJES_POR_SEGUNDO 100
+#define SALIDA_INICIAL (16u * 1024)       // crece hasta RESPUESTA_MAX y vuelve al vaciarse
+#define JUNTAR_MAX 4096                   // hasta aquí, cabecera y datos salen en un envío
+#define SIN_TOKEN_MAX 64                  // conexiones que aún no han dicho quién son
+// Plazos, en segundos. Los tres primeros cuentan desde que se acepta la conexión.
+#define PLAZO_TLS 10
+#define PLAZO_CABECERA 20
+#define PLAZO_TOKEN 30
+#define PLAZO_ENVIO 30                    // un mensaje entero hacia el otro equipo
+#define PLAZO_DEMONIO 30
+#define AVISO_CADUCA (30 * 24 * 3600)     // antes de que caduque el certificado
 
 // --- configuración (solo se escribe antes de aceptar conexiones) -----------
 
@@ -51,9 +62,9 @@ static struct {
     bool        confiar_proxy;
 } cfg = { .host = "127.0.0.1", .puerto = "7443", .max_conexiones = 200, .max_por_ip = 16, .inactivo_s = 600 };
 
-static SSL_CTX* ctx_tls;
-static atomic_bool parar;
-static int tubo_parar[2] = { -1, -1 };
+static SSL_CTX* ctx_tls;   // con lock: SIGHUP lo cambia
+static atomic_bool parar, recargar;
+static int tubo[2] = { -1, -1 };   // lo que dicen las señales, al bucle de main
 
 // --- conexiones abiertas: cuántas en total y por IP --------------------------
 
@@ -64,7 +75,8 @@ typedef struct {
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  sin_conexiones = PTHREAD_COND_INITIALIZER;
-static int    activas;   // hilos vivos (también los que aún no pasaron la cabecera)
+static int    activas;     // hilos vivos (también los que aún no pasaron la cabecera)
+static int    sin_token;   // de esas, las que el demonio aún no ha aceptado
 static PorIp* por_ip;
 static size_t n_por_ip;
 
@@ -111,58 +123,17 @@ static void ip_salir(const char* ip) {
     pthread_mutex_unlock(&lock);
 }
 
-// --- un canal con el navegador: TCP o TLS ------------------------------------
-
-typedef struct {
-    int  fd;
-    SSL* ssl;
-} Canal;
-
-static ssize_t canal_leer(Canal* c, void* buf, size_t n) {
-    if (!c->ssl) {
-        ssize_t r;
-        do r = recv(c->fd, buf, n, 0);
-        while (r < 0 && errno == EINTR);
-        return r;
-    }
-    int r = SSL_read(c->ssl, buf, n > INT32_MAX ? INT32_MAX : (int)n);
-    if (r > 0) return r;
-    int e = SSL_get_error(c->ssl, r);
-    if (e == SSL_ERROR_ZERO_RETURN) return 0;
-    if (e == SSL_ERROR_WANT_READ || e == SSL_ERROR_WANT_WRITE) {
-        errno = EAGAIN;
-        return -1;
-    }
-    return -1;
-}
-
-static bool canal_escribir(Canal* c, const void* buf, size_t n) {
-    const char* p = buf;
-    while (n > 0) {
-        ssize_t w;
-        if (c->ssl) {
-            int r = SSL_write(c->ssl, p, n > INT32_MAX ? INT32_MAX : (int)n);
-            if (r <= 0) return false;
-            w = r;
-        } else {
-            w = send(c->fd, p, n, MSG_NOSIGNAL);
-            if (w < 0 && errno == EINTR) continue;
-            if (w <= 0) return false;
-        }
-        p += w;
-        n -= (size_t)w;
-    }
-    return true;
-}
-
-static bool canal_pendiente(Canal* c) {
-    return c->ssl && SSL_pending(c->ssl) > 0;
-}
+// --- mensajes hacia el otro equipo --------------------------------------------
 
 static bool enviar_trama(Canal* c, int opcode, const void* datos, size_t len) {
-    uint8_t cab[10];
-    size_t n = ws_trama_cabecera(cab, opcode, len);
-    return canal_escribir(c, cab, n) && (len == 0 || canal_escribir(c, datos, len));
+    double hasta = canal_ahora() + PLAZO_ENVIO;
+    uint8_t junto[10 + JUNTAR_MAX];
+    size_t n = ws_trama_cabecera(junto, opcode, len);
+    if (len <= JUNTAR_MAX) {
+        if (len) memcpy(junto + n, datos, len);
+        return canal_escribir(c, junto, n + len, hasta);
+    }
+    return canal_escribir(c, junto, n, hasta) && canal_escribir(c, datos, len, hasta);
 }
 
 static void enviar_cierre(Canal* c, int codigo, const char* motivo) {
@@ -187,24 +158,23 @@ static void responder_http(Canal* c, const char* estado, const char* texto) {
                      "HTTP/1.1 %s\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %zu\r\n"
                      "Connection: close\r\n\r\n%s",
                      estado, strlen(texto), texto);
-    canal_escribir(c, r, (size_t)n);
+    canal_escribir(c, r, (size_t)n, canal_ahora() + PLAZO_CABECERA);
 }
 
-static void tiempo_limite(int fd, int segundos) {
-    struct timeval tv = { segundos, 0 };
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
-}
-
-static double ahora(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec + ts.tv_nsec / 1e9;
-}
-
-// ¿La dirección es de esta máquina?
+// ¿Es una dirección IP de esta máquina? Un nombre no vale, aunque empiece por 127.
 static bool es_local(const char* ip) {
-    return strncmp(ip, "127.", 4) == 0 || strcmp(ip, "::1") == 0 || strncmp(ip, "::ffff:127.", 11) == 0;
+    struct in_addr v4;
+    struct in6_addr v6;
+    if (inet_pton(AF_INET, ip, &v4) == 1) return ntohl(v4.s_addr) >> 24 == 127;
+    return inet_pton(AF_INET6, ip, &v6) == 1 &&
+           (IN6_IS_ADDR_LOOPBACK(&v6) || (IN6_IS_ADDR_V4MAPPED(&v6) && v6.s6_addr[12] == 127));
+}
+
+static void texto_ip(const struct sockaddr_storage* de, char* out, size_t size) {
+    const struct in6_addr* v6 = &((const struct sockaddr_in6*)de)->sin6_addr;
+    if (de->ss_family != AF_INET6) inet_ntop(AF_INET, &((const struct sockaddr_in*)de)->sin_addr, out, (socklen_t)size);
+    else if (IN6_IS_ADDR_V4MAPPED(v6)) inet_ntop(AF_INET, v6->s6_addr + 12, out, (socklen_t)size);
+    else inet_ntop(AF_INET6, v6, out, (socklen_t)size);
 }
 
 static int conectar_demonio(void) {
@@ -235,22 +205,23 @@ typedef struct {
     char     ip[64];
     bool     ip_contada;
     int      demonio;
-    uint8_t* entrada;     // bytes del navegador sin procesar
+    uint8_t* entrada;     // bytes del otro equipo sin procesar
     size_t   entrada_len;
     uint8_t* mensaje;     // mensaje en curso (fragmentos)
     size_t   mensaje_len;
     bool     en_mensaje;
     char*    salida;      // bytes del demonio hasta el siguiente \n
     size_t   salida_len;
-    double   ultimo;      // último mensaje del navegador
+    size_t   salida_cap;
+    double   ultimo;      // último mensaje del otro equipo
     double   segundo;
     int      mensajes;
     bool     remota;      // el demonio aceptó el token
     char     nombre[64];  // del token (para el registro)
 } Conexion;
 
-// Lee del navegador lo que haya (al menos un byte); false si se cerró.
-static bool leer_navegador(Conexion* c) {
+// Lee del otro equipo lo que haya, sin esperar; false si se cerró.
+static bool leer_equipo(Conexion* c) {
     size_t cap = WS_MENSAJE_MAX + 64;
     if (c->entrada_len >= cap) return false;
     ssize_t r = canal_leer(&c->canal, c->entrada + c->entrada_len, cap - c->entrada_len);
@@ -260,34 +231,59 @@ static bool leer_navegador(Conexion* c) {
     return true;
 }
 
-// Manda una línea al demonio (le añade el \n).
+// Manda una línea al demonio, con su \n, en un solo envío si cabe.
 static bool al_demonio(Conexion* c, const uint8_t* linea, size_t len) {
-    const uint8_t* partes[2] = { linea, (const uint8_t*)"\n" };
-    size_t largos[2] = { len, 1 };
-    for (int k = 0; k < 2; k++)
-        for (size_t hecho = 0; hecho < largos[k];) {
-            ssize_t w = send(c->demonio, partes[k] + hecho, largos[k] - hecho, MSG_NOSIGNAL);
-            if (w < 0 && errno == EINTR) continue;
-            if (w <= 0) return false;
-            hecho += (size_t)w;
-        }
+    double hasta = canal_ahora() + PLAZO_DEMONIO;
+    for (size_t hecho = 0; hecho < len + 1;) {
+        struct iovec partes[2] = { { (void*)(linea + (hecho < len ? hecho : len)), hecho < len ? len - hecho : 0 }, { "\n", 1 } };
+        struct msghdr m = { .msg_iov = partes, .msg_iovlen = 2 };
+        ssize_t w = sendmsg(c->demonio, &m, MSG_NOSIGNAL | MSG_DONTWAIT);
+        if (w < 0 && errno == EINTR) continue;
+        if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) && canal_esperar(c->demonio, POLLOUT, hasta)) continue;
+        if (w <= 0) return false;
+        hecho += (size_t)w;
+    }
     return true;
 }
 
-// Lee una línea del demonio (bloqueando, con el plazo del socket).
+// Sitio para leer más del demonio. false: la línea pasa de RESPUESTA_MAX, o no hay memoria.
+static bool hueco_salida(Conexion* c) {
+    if (c->salida_len < c->salida_cap) return true;
+    if (c->salida_cap >= RESPUESTA_MAX) return false;
+    size_t cap = c->salida_cap ? c->salida_cap * 2 : SALIDA_INICIAL;
+    char* mas = realloc(c->salida, cap);
+    if (!mas) return false;
+    c->salida = mas;
+    c->salida_cap = cap;
+    return true;
+}
+
+// Quita lo ya enviado. Una respuesta grande no se queda con su memoria.
+static void soltar_salida(Conexion* c, size_t n) {
+    c->salida_len -= n;
+    if (c->salida_len) {
+        memmove(c->salida, c->salida + n, c->salida_len);
+    } else if (c->salida_cap > SALIDA_INICIAL) {
+        free(c->salida);
+        c->salida = NULL;
+        c->salida_cap = 0;
+    }
+}
+
+// Espera una línea del demonio.
 static char* linea_demonio(Conexion* c) {
+    double hasta = canal_ahora() + PLAZO_DEMONIO;
     for (;;) {
         char* nl = c->salida_len ? memchr(c->salida, '\n', c->salida_len) : NULL;
         if (nl) {
             size_t n = (size_t)(nl - c->salida);
             char* linea = strndup(c->salida, n);
-            memmove(c->salida, nl + 1, c->salida_len - n - 1);
-            c->salida_len -= n + 1;
+            soltar_salida(c, n + 1);
             return linea;
         }
-        if (c->salida_len >= RESPUESTA_MAX) return NULL;
-        ssize_t r = recv(c->demonio, c->salida + c->salida_len, RESPUESTA_MAX - c->salida_len, 0);
-        if (r < 0 && errno == EINTR) continue;
+        if (!hueco_salida(c) || !canal_esperar(c->demonio, POLLIN, hasta)) return NULL;
+        ssize_t r = recv(c->demonio, c->salida + c->salida_len, c->salida_cap - c->salida_len, MSG_DONTWAIT);
+        if (r < 0 && (errno == EINTR || errno == EAGAIN)) continue;
         if (r <= 0) return NULL;
         c->salida_len += (size_t)r;
     }
@@ -311,7 +307,6 @@ static bool abrir_remota(Conexion* c, const uint8_t* token, size_t len) {
         enviar_cierre(&c->canal, 1011, "no daemon");
         return false;
     }
-    tiempo_limite(c->demonio, 30);
     size_t n = len + 8;
     uint8_t* orden = malloc(n);
     if (!orden) return false;
@@ -329,6 +324,9 @@ static bool abrir_remota(Conexion* c, const uint8_t* token, size_t len) {
     const char* ok_txt = strstr(respuesta, "\"ok\":");
     c->remota = ok_txt && strncmp(ok_txt + 5, "true", 4) == 0;
     if (c->remota) {
+        pthread_mutex_lock(&lock);
+        sin_token--;
+        pthread_mutex_unlock(&lock);
         const char* nombre = strstr(respuesta, "\"remote\":\"");
         if (nombre) {
             nombre += 10;
@@ -347,7 +345,9 @@ static bool abrir_remota(Conexion* c, const uint8_t* token, size_t len) {
 // El primer mensaje es `pair`: contesta y cierra, sin dejar nada abierto con el demonio.
 static void emparejar(Conexion* c, const uint8_t* datos, size_t len) {
     PairRespuesta r;
-    pair_atender(datos, len, c->ip, conectar_demonio, &r);
+    char huella[PAIR_HUELLA + 1] = "";
+    if (c->canal.ssl) pair_huella(c->canal.ssl, huella);
+    pair_atender(datos, len, c->ip, huella, conectar_demonio, &r);
     if (r.linea) enviar_trama(&c->canal, WS_TEXTO, r.linea, strlen(r.linea));
     else enviar_error(&c->canal, r.codigo, r.error);
     // Ni la prueba ni el token: solo el motivo y, si se emparejó, el nombre.
@@ -357,7 +357,7 @@ static void emparejar(Conexion* c, const uint8_t* datos, size_t len) {
     pair_soltar(&r);
 }
 
-// Un mensaje entero del navegador. false: cerrar.
+// Un mensaje entero del otro equipo. false: cerrar.
 static bool mensaje(Conexion* c, const uint8_t* datos, size_t len) {
     if (!ws_utf8_valido(datos, len)) {
         enviar_cierre(&c->canal, 1007, "invalid UTF-8");
@@ -368,7 +368,7 @@ static bool mensaje(Conexion* c, const uint8_t* datos, size_t len) {
         return false;
     }
     if (!c->remota) return abrir_remota(c, datos, len);
-    double t = ahora();
+    double t = canal_ahora();
     if (t - c->segundo >= 1.0) {
         c->segundo = t;
         c->mensajes = 0;
@@ -400,7 +400,7 @@ static bool tramas(Conexion* c) {
         size_t len = (size_t)t.largo;
         ws_desenmascarar(datos, len, t.mascara);
         pos += t.cabecera + len;
-        c->ultimo = ahora();
+        c->ultimo = canal_ahora();
         switch (t.opcode) {
             case WS_PING:
                 seguir = enviar_trama(&c->canal, WS_PONG, datos, len);
@@ -438,10 +438,13 @@ static bool tramas(Conexion* c) {
     return seguir;
 }
 
-// Pasa al navegador las líneas enteras que mandó el demonio. false: cerrar.
+// Pasa al otro equipo las líneas enteras que mandó el demonio. false: cerrar.
 static bool del_demonio(Conexion* c) {
-    if (c->salida_len >= RESPUESTA_MAX) return false;
-    ssize_t r = recv(c->demonio, c->salida + c->salida_len, RESPUESTA_MAX - c->salida_len, MSG_DONTWAIT);
+    if (!hueco_salida(c)) {
+        enviar_cierre(&c->canal, 1009, "answer too big");
+        return false;
+    }
+    ssize_t r = recv(c->demonio, c->salida + c->salida_len, c->salida_cap - c->salida_len, MSG_DONTWAIT);
     if (r < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) return true;
     if (r <= 0) {
         enviar_cierre(&c->canal, 1008, "closed by the daemon");
@@ -454,26 +457,8 @@ static bool del_demonio(Conexion* c) {
         if (!enviar_trama(&c->canal, WS_TEXTO, c->salida + pos, n)) return false;
         pos += n + 1;
     }
-    memmove(c->salida, c->salida + pos, c->salida_len - pos);
-    c->salida_len -= pos;
+    if (pos) soltar_salida(c, pos);
     return true;
-}
-
-// El saludo de TLS entero en su plazo, aunque llegue byte a byte.
-static bool aceptar_tls(Canal* c, double hasta) {
-    c->ssl = SSL_new(ctx_tls);
-    if (!c->ssl || !SSL_set_fd(c->ssl, c->fd)) return false;
-    int modo = fcntl(c->fd, F_GETFL);
-    if (modo < 0 || fcntl(c->fd, F_SETFL, modo | O_NONBLOCK) < 0) return false;
-    int r;
-    while ((r = SSL_accept(c->ssl)) <= 0) {
-        int motivo = SSL_get_error(c->ssl, r);
-        double queda = hasta - ahora();
-        if ((motivo != SSL_ERROR_WANT_READ && motivo != SSL_ERROR_WANT_WRITE) || queda <= 0) return false;
-        struct pollfd p = { c->fd, motivo == SSL_ERROR_WANT_READ ? POLLIN : POLLOUT, 0 };
-        if (poll(&p, 1, (int)(queda * 1000) + 1) < 0 && errno != EINTR) return false;
-    }
-    return fcntl(c->fd, F_SETFL, modo) == 0;
 }
 
 // Cuenta la conexión en su IP. false: ya tiene el máximo.
@@ -483,27 +468,42 @@ static bool contar_ip(Conexion* c) {
     return c->ip_contada;
 }
 
+// El certificado de ahora, con una referencia propia; NULL sin TLS.
+static SSL_CTX* tls_actual(void) {
+    pthread_mutex_lock(&lock);
+    SSL_CTX* ctx = ctx_tls;
+    if (ctx) SSL_CTX_up_ref(ctx);
+    pthread_mutex_unlock(&lock);
+    return ctx;
+}
+
 static void atender(Conexion* c) {
-    tiempo_limite(c->canal.fd, 15);
+    double inicio = canal_ahora();
+    if (!canal_preparar(&c->canal)) return;
     // Desde el principio: las que no llegan a decir nada también ocupan sitio.
     // Detrás de un proxy (--trust-proxy) la IP se sabe al leer la cabecera.
     bool tras_proxy = cfg.confiar_proxy && es_local(c->ip);
     if (!tras_proxy && !contar_ip(c)) {
-        if (ctx_tls) return;
+        if (cfg.cert) return;
         responder_http(&c->canal, "429 Too Many Requests", "too many connections\n");
         // Lo que ya mandó, para que cerrar no le borre la respuesta.
         shutdown(c->canal.fd, SHUT_WR);
-        tiempo_limite(c->canal.fd, 1);
-        (void)!recv(c->canal.fd, c->entrada, WS_MENSAJE_MAX, 0);
+        if (canal_esperar(c->canal.fd, POLLIN, canal_ahora() + 1)) (void)!canal_leer(&c->canal, c->entrada, WS_MENSAJE_MAX);
         return;
     }
-    if (ctx_tls && !aceptar_tls(&c->canal, ahora() + 10)) return;
+    if (cfg.cert) {
+        SSL_CTX* ctx = tls_actual();
+        bool ok = canal_aceptar(&c->canal, ctx, inicio + PLAZO_TLS);
+        SSL_CTX_free(ctx);   // la conexión tiene su referencia
+        if (!ok) return;
+    }
     // La cabecera HTTP, con su plazo.
     WsPeticion pet;
     long cabecera = 0;
-    double hasta = ahora() + 10;
+    double hasta = cfg.cert ? inicio + PLAZO_CABECERA : inicio + PLAZO_CABECERA - PLAZO_TLS;
     while (cabecera == 0) {
-        if (ahora() > hasta || !leer_navegador(c)) return;
+        if (!canal_pendiente(&c->canal) && !canal_esperar(c->canal.fd, POLLIN, hasta)) return;
+        if (canal_ahora() > hasta || !leer_equipo(c)) return;
         cabecera = ws_peticion_leer((const char*)c->entrada, c->entrada_len, &pet);
     }
     if (cabecera < 0) {
@@ -537,13 +537,13 @@ static void atender(Conexion* c) {
     int n = snprintf(r, sizeof r,
                      "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                      "Sec-WebSocket-Accept: %s\r\n\r\n", aceptar);
-    if (!canal_escribir(&c->canal, r, (size_t)n)) return;
+    if (!canal_escribir(&c->canal, r, (size_t)n, inicio + PLAZO_TOKEN)) return;
     memmove(c->entrada, c->entrada + cabecera, c->entrada_len - (size_t)cabecera);
     c->entrada_len -= (size_t)cabecera;
 
-    // Desde aquí: tramas. Sin token en 30 s, se cierra.
-    c->ultimo = ahora();
-    double token_hasta = c->ultimo + 30;
+    // Desde aquí: tramas.
+    c->ultimo = canal_ahora();
+    double token_hasta = inicio + PLAZO_TOKEN;
     if (!tramas(c)) return;
     while (!atomic_load(&parar)) {
         struct pollfd pf[2] = { { c->canal.fd, POLLIN, 0 }, { c->demonio, POLLIN, 0 } };
@@ -551,10 +551,10 @@ static void atender(Conexion* c) {
         int listos = poll(pf, c->demonio >= 0 ? 2 : 1, espera);
         if (listos < 0 && errno != EINTR) break;
         if (canal_pendiente(&c->canal) || (pf[0].revents & (POLLIN | POLLHUP | POLLERR))) {
-            if (!leer_navegador(c) || !tramas(c)) break;
+            if (!leer_equipo(c) || !tramas(c)) break;
         }
         if (c->demonio >= 0 && (pf[1].revents & (POLLIN | POLLHUP | POLLERR)) && !del_demonio(c)) break;
-        double t = ahora();
+        double t = canal_ahora();
         if (!c->remota && t > token_hasta) {
             enviar_cierre(&c->canal, 1008, "no token");
             break;
@@ -574,20 +574,16 @@ static void* hilo(void* arg) {
     free(nueva);
     c.entrada = malloc(WS_MENSAJE_MAX + 64);
     c.mensaje = malloc(WS_MENSAJE_MAX);
-    c.salida = malloc(RESPUESTA_MAX);
-    if (c.entrada && c.mensaje && c.salida) atender(&c);
+    if (c.entrada && c.mensaje) atender(&c);
     if (c.remota) registro("%s: remote \"%s\" disconnected", c.ip, c.nombre);
     if (c.ip_contada) ip_salir(c.ip);
-    if (c.canal.ssl) {
-        SSL_shutdown(c.canal.ssl);
-        SSL_free(c.canal.ssl);
-    }
-    close(c.canal.fd);
+    canal_cerrar(&c.canal);
     if (c.demonio >= 0) close(c.demonio);
     free(c.entrada);
     free(c.mensaje);
     free(c.salida);
     pthread_mutex_lock(&lock);
+    if (!c.remota) sin_token--;
     if (--activas == 0) pthread_cond_broadcast(&sin_conexiones);
     pthread_mutex_unlock(&lock);
     return NULL;
@@ -595,29 +591,87 @@ static void* hilo(void* arg) {
 
 // --- arranque ------------------------------------------------------------------
 
-static void al_parar(int sig) {
-    (void)sig;
-    atomic_store(&parar, true);
-    if (tubo_parar[1] >= 0) {
-        ssize_t r = write(tubo_parar[1], "x", 1);
-        (void)r;
+static void al_llegar(int sig) {
+    int antes = errno;
+    atomic_store(sig == SIGHUP ? &recargar : &parar, true);
+    (void)!write(tubo[1], "x", 1);
+    errno = antes;
+}
+
+// Avisa si el certificado caducó o está cerca. Con uno caducado no entra nadie.
+static void avisar_caducidad(SSL_CTX* ctx) {
+    const ASN1_TIME* fin = X509_get0_notAfter(SSL_CTX_get0_certificate(ctx));
+    int dias = 0, segundos = 0;
+    if (!ASN1_TIME_diff(&dias, &segundos, NULL, fin)) return;
+    if (dias < 0 || segundos < 0) registro("the certificate EXPIRED: make another with kintsugictl gateway renew");
+    else if (dias * 86400L + segundos < AVISO_CADUCA)
+        registro("the certificate expires in %d days: renew it with kintsugictl gateway renew", dias);
+}
+
+// SIGHUP: el certificado de ahora vale para las conexiones nuevas; las abiertas siguen.
+static void releer_certificado(void) {
+    if (!cfg.cert) return;
+    char err[256];
+    SSL_CTX* nuevo = canal_tls(cfg.cert, cfg.clave, err, sizeof err);
+    if (!nuevo) {
+        registro("%s; it goes on with the one it had", err);
+        return;
     }
+    pthread_mutex_lock(&lock);
+    SSL_CTX* viejo = ctx_tls;
+    ctx_tls = nuevo;
+    pthread_mutex_unlock(&lock);
+    SSL_CTX_free(viejo);
+    registro("certificate read again");
+    avisar_caducidad(nuevo);
+}
+
+// Un socket que escucha, o -1 (errno). Host "*": todas las direcciones, IPv6 e IPv4 a la
+// vez, o solo IPv4 si el equipo no tiene IPv6.
+static int escuchar(char* err, size_t err_size) {
+    bool todas = strcmp(cfg.host, "*") == 0;
+    static const char* const TODAS[] = { "::", "0.0.0.0" };
+    int fd = -1;
+    for (int i = 0; i < (todas ? 2 : 1) && fd < 0; i++) {
+        struct addrinfo pista = { .ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM, .ai_flags = AI_PASSIVE };
+        struct addrinfo* dirs = NULL;
+        int e = getaddrinfo(todas ? TODAS[i] : cfg.host, cfg.puerto, &pista, &dirs);
+        if (e != 0) {
+            snprintf(err, err_size, "%s: %s", cfg.host, gai_strerror(e));
+            continue;
+        }
+        for (struct addrinfo* d = dirs; d && fd < 0; d = d->ai_next) {
+            fd = socket(d->ai_family, d->ai_socktype | SOCK_CLOEXEC | SOCK_NONBLOCK, d->ai_protocol);
+            int uno = 1, cero = 0;
+            bool ok = fd >= 0 && setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &uno, sizeof uno) == 0 &&
+                      (!todas || d->ai_family != AF_INET6 || setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &cero, sizeof cero) == 0) &&
+                      bind(fd, d->ai_addr, d->ai_addrlen) == 0 && listen(fd, 64) == 0;
+            if (ok) break;
+            snprintf(err, err_size, "could not listen on %s:%s: %s", cfg.host, cfg.puerto, strerror(errno));
+            if (fd >= 0) close(fd);
+            fd = -1;
+        }
+        freeaddrinfo(dirs);
+    }
+    return fd;
 }
 
 static void ayuda(FILE* f) {
     fprintf(f,
             "Usage: kintsugi-gateway [options]\n"
             "\n"
-            "Lets pages with the web VM use the daemon (daemon.connect) through a WebSocket.\n"
+            "Lets programs on other computers use the daemon of this one (daemon.connect).\n"
             "Each connection starts with a remote token (kintsugictl remote add) and gets\n"
             "its permissions and nothing more. Another computer can get its token with a code\n"
             "(kintsugictl remote pair here, kintsugictl remote connect there).\n"
             "To set it up as a service: kintsugictl gateway setup\n"
             "\n"
             "Options:\n"
-            "  --listen HOST:PORT     where to listen (127.0.0.1:7443; port 0: any free port)\n"
+            "  --listen HOST:PORT     where to listen (127.0.0.1:7443; port 0: any free port;\n"
+            "                         host *: every address, IPv4 and IPv6)\n"
             "  --cert FILE --key FILE TLS certificate and key (wss://); without them it only\n"
-            "                         listens on this machine (127.0.0.1 or ::1)\n"
+            "                         listens on this machine (127.0.0.1 or ::1). SIGHUP reads\n"
+            "                         them again, without closing any connection\n"
             "  --origin ORIGIN        only pages from this origin (repeat for more; default: any)\n"
             "  --socket PATH          the daemon socket (KINTSUGI_SOCKET or " SOCKET_DEMONIO ")\n"
             "  --max-connections N    open connections in total (200)\n"
@@ -631,17 +685,6 @@ static int entero(const char* texto, int min, int max) {
     char* fin = NULL;
     long v = strtol(texto, &fin, 10);
     return fin && fin != texto && !*fin && v >= min && v <= max ? (int)v : -1;
-}
-
-// TLS 1.3 y nada anterior, con AES-256 o ChaCha20 y un acuerdo de claves híbrido (curva elíptica
-// más ML-KEM): lo que se grabe hoy no lo abre mañana un ordenador cuántico. Igual que en el cliente
-// (kit/vm/src/remoto/remoto.c de Kintsugi).
-#define TLS_GRUPOS "SecP384r1MLKEM1024:X25519MLKEM768"
-#define TLS_CIFRADOS "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256"
-
-static bool tls_fuerte(SSL_CTX* ctx) {
-    return SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION) == 1 && SSL_CTX_set1_groups_list(ctx, TLS_GRUPOS) == 1 &&
-           SSL_CTX_set_ciphersuites(ctx, TLS_CIFRADOS) == 1;
 }
 
 int main(int argc, char** argv) {
@@ -709,46 +752,19 @@ int main(int argc, char** argv) {
         return 2;
     }
     if (cfg.cert) {
-        ctx_tls = SSL_CTX_new(TLS_server_method());
-        if (!ctx_tls || !tls_fuerte(ctx_tls)) {
-            fprintf(stderr, "kintsugi-gateway: cannot start TLS 1.3 with ML-KEM (OpenSSL 3.5 or later is needed)\n");
+        char err[256];
+        ctx_tls = canal_tls(cfg.cert, cfg.clave, err, sizeof err);
+        if (!ctx_tls) {
+            fprintf(stderr, "kintsugi-gateway: %s\n", err);
             return 1;
         }
-        if (SSL_CTX_use_certificate_chain_file(ctx_tls, cfg.cert) != 1 ||
-            SSL_CTX_use_PrivateKey_file(ctx_tls, cfg.clave, SSL_FILETYPE_PEM) != 1 ||
-            SSL_CTX_check_private_key(ctx_tls) != 1) {
-            unsigned long e = ERR_get_error();
-            fprintf(stderr, "kintsugi-gateway: could not load the certificate: %s\n",
-                    e ? ERR_reason_error_string(e) : "unknown error");
-            return 1;
-        }
-        if (!pair_huella(ctx_tls)) {
-            fprintf(stderr, "kintsugi-gateway: could not read the certificate\n");
-            return 1;
-        }
+        avisar_caducidad(ctx_tls);
     }
 
-    struct addrinfo pista = { .ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM, .ai_flags = AI_PASSIVE };
-    struct addrinfo* dirs = NULL;
-    int e = getaddrinfo(cfg.host, cfg.puerto, &pista, &dirs);
-    if (e != 0) {
-        fprintf(stderr, "kintsugi-gateway: %s: %s\n", cfg.host, gai_strerror(e));
-        return 1;
-    }
-    int escucha = -1;
-    for (struct addrinfo* d = dirs; d && escucha < 0; d = d->ai_next) {
-        escucha = socket(d->ai_family, d->ai_socktype | SOCK_CLOEXEC, d->ai_protocol);
-        if (escucha < 0) continue;
-        int uno = 1;
-        setsockopt(escucha, SOL_SOCKET, SO_REUSEADDR, &uno, sizeof uno);
-        if (bind(escucha, d->ai_addr, d->ai_addrlen) != 0 || listen(escucha, 64) != 0) {
-            close(escucha);
-            escucha = -1;
-        }
-    }
-    freeaddrinfo(dirs);
+    char motivo[400] = "";
+    int escucha = escuchar(motivo, sizeof motivo);
     if (escucha < 0) {
-        fprintf(stderr, "kintsugi-gateway: could not listen on %s:%s: %s\n", cfg.host, cfg.puerto, strerror(errno));
+        fprintf(stderr, "kintsugi-gateway: %s\n", motivo);
         return 1;
     }
     struct sockaddr_storage dir;
@@ -757,11 +773,12 @@ int main(int argc, char** argv) {
     int puerto = dir.ss_family == AF_INET6 ? ntohs(((struct sockaddr_in6*)&dir)->sin6_port)
                                            : ntohs(((struct sockaddr_in*)&dir)->sin_port);
 
-    if (pipe2(tubo_parar, O_CLOEXEC) != 0) return 1;
-    struct sigaction sa = { .sa_handler = al_parar };
+    if (pipe2(tubo, O_CLOEXEC | O_NONBLOCK) != 0) return 1;
+    struct sigaction sa = { .sa_handler = al_llegar };
     sigemptyset(&sa.sa_mask);
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGHUP, &sa, NULL);
     signal(SIGPIPE, SIG_IGN);
     // Lo primero que imprime: las pruebas leen el puerto de aquí.
     printf("kintsugi-gateway: listening on %s:%d (%s), daemon at %s\n", cfg.host, puerto, ctx_tls ? "wss" : "ws",
@@ -772,41 +789,51 @@ int main(int argc, char** argv) {
     pthread_attr_init(&attr);
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
     while (!atomic_load(&parar)) {
-        struct pollfd pf[2] = { { escucha, POLLIN, 0 }, { tubo_parar[0], POLLIN, 0 } };
-        if (poll(pf, 2, -1) < 0) {
+        struct pollfd pf[2] = { { escucha, POLLIN, 0 }, { tubo[0], POLLIN, 0 } };
+        int listos = poll(pf, 2, 24 * 3600 * 1000);
+        if (listos < 0) {
             if (errno == EINTR) continue;
             break;
         }
-        if (pf[1].revents) break;
+        if (listos == 0 && ctx_tls) avisar_caducidad(ctx_tls);
+        if (pf[1].revents) {
+            char nada[16];
+            while (read(tubo[0], nada, sizeof nada) > 0) {}
+            if (atomic_exchange(&recargar, false)) releer_certificado();
+            continue;
+        }
         if (!(pf[0].revents & POLLIN)) continue;
         struct sockaddr_storage de;
         socklen_t de_len = sizeof de;
         int fd = accept4(escucha, (struct sockaddr*)&de, &de_len, SOCK_CLOEXEC);
-        if (fd < 0) continue;
+        if (fd < 0) {
+            // Sin descriptores o sin memoria, la conexión sigue en la cola y poll volvería al
+            // momento: un respiro, que una señal corta.
+            if (errno == EMFILE || errno == ENFILE || errno == ENOBUFS || errno == ENOMEM) canal_esperar(tubo[0], POLLIN, canal_ahora() + 0.1);
+            continue;
+        }
         Nueva* nueva = calloc(1, sizeof *nueva);
         if (!nueva) {
             close(fd);
             continue;
         }
         nueva->fd = fd;
-        if (de.ss_family == AF_INET6) inet_ntop(AF_INET6, &((struct sockaddr_in6*)&de)->sin6_addr, nueva->ip, sizeof nueva->ip);
-        else inet_ntop(AF_INET, &((struct sockaddr_in*)&de)->sin_addr, nueva->ip, sizeof nueva->ip);
+        texto_ip(&de, nueva->ip, sizeof nueva->ip);
         int uno = 1;
         setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &uno, sizeof uno);
         pthread_mutex_lock(&lock);
-        bool cabe = activas < cfg.max_conexiones;
-        if (cabe) activas++;
+        bool cabe = activas < cfg.max_conexiones && sin_token < SIN_TOKEN_MAX;
+        if (cabe) activas++, sin_token++;
         pthread_mutex_unlock(&lock);
         pthread_t h;
         if (!cabe || pthread_create(&h, &attr, hilo, nueva) != 0) {
             if (cabe) {
                 pthread_mutex_lock(&lock);
-                activas--;
+                activas--, sin_token--;
                 pthread_mutex_unlock(&lock);
             }
-            const char* lleno = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-            ssize_t w = send(fd, lleno, strlen(lleno), MSG_NOSIGNAL | MSG_DONTWAIT);
-            (void)w;
+            static const char LLENO[] = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            if (!cfg.cert) (void)!send(fd, LLENO, sizeof LLENO - 1, MSG_NOSIGNAL | MSG_DONTWAIT);
             close(fd);
             free(nueva);
         }

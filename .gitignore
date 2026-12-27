@@ -6,3 +6,4 @@ node_modules/
 # Lo que guarda el sitio de ejemplo
 /site/example/notes.json
 /site/notes/data/
+__pycache__/

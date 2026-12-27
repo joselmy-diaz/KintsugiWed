@@ -19,7 +19,8 @@ programa y **sin activar**. Lo configura una orden, que pide la contraseña:
 
 ```sh
 kintsugictl gateway setup      # usuario, certificado, y arrancar con el PC
-kintsugictl gateway status
+kintsugictl gateway renew      # otro certificado para un año, sin cortar a nadie
+kintsugictl gateway status     # avisa si le quedan menos de 30 días
 kintsugictl gateway off
 ```
 
@@ -31,7 +32,24 @@ demonio lo lee al arrancar y solo acepta conexiones remotas de él.
 
 El servicio arranca el demonio si hace falta, pero no se para con él: cada
 conexión abre la suya al socket, y al volver el demonio todo sigue. Escucha
-en toda la red (`0.0.0.0:7443`).
+en toda la red, por IPv4 e IPv6 (`*:7443`).
+
+### Renovar el certificado
+
+Dura un año. Se renueva desde cualquiera de los dos equipos, y nadie tiene que
+emparejarse otra vez: el nuevo lleva la misma clave, que es en lo que confían los
+que ya se conectaron.
+
+```sh
+kintsugictl gateway renew          # en este equipo
+kintsugictl remote renew casa      # desde otro (con el permiso admin y `kintsugictl access admin on` aquí)
+```
+
+Vale también con el certificado caducado. `gateway renew --new-key` cambia
+además la clave (si alguien ha podido verla): entonces sí hay que emparejar otra
+vez. La pasarela lo lee con `SIGHUP`, sin cerrar las conexiones abiertas; si el
+archivo no vale, sigue con el que tenía y lo dice en el registro. También avisa ahí,
+al arrancar y cada día, cuando faltan menos de 30 días.
 
 Cada equipo que se conecta necesita un token. Hay dos formas de dárselo: con
 un código (lo siguiente) o a mano, con `kintsugictl remote add phone --allow
@@ -39,9 +57,10 @@ un código (lo siguiente) o a mano, con `kintsugictl remote add phone --allow
 imprime **una sola vez**. `kintsugictl remote list` lista los que hay (sin el
 token) y `kintsugictl remote remove phone` lo revoca y cierra sus conexiones.
 
-Un token remoto solo puede llevar `state.read`, `state.write`,
-`state.delete` (alcance: claves como `home.*`) y `modules.use` (alcance:
-módulos). Caduca como mucho al año.
+Un token remoto puede llevar `state.read`, `state.write`, `state.delete` (alcance:
+claves como `home.*`), `modules.use` (módulos), `scripts.view`, `scripts.control`
+(scripts), `system.view`, `shares.read`, `shares.write` (carpetas compartidas) y
+`admin` (administrar el equipo desde otro). Nunca `memory.*`. Caduca como mucho al año.
 
 ## Emparejar con un código
 
@@ -67,8 +86,7 @@ huella no coincide y no hay token.
 - TLS 1.3 siempre, con AES-256-GCM o ChaCha20-Poly1305 y un acuerdo de claves híbrido con
   ML-KEM (`SecP384r1MLKEM1024` o `X25519MLKEM768`). Lo que no lo tenga (OpenSSL anterior a
   3.5, aparatos antiguos) no conecta; un proxy TLS delante también tiene que ofrecerlo.
-- La huella se calcula al arrancar: si cambia el certificado, hay que reiniciar
-  la pasarela.
+- La huella es la del certificado que vio esa conexión, aunque se renueve en medio.
 - Cada dirección tiene **4 intentos fallidos cada 10 minutos** (error `limit`),
   uno menos de los que anulan un código: así un solo equipo no puede gastarlo.
   Los que salen bien, los mal formados y los que no llegan al demonio no
@@ -108,7 +126,7 @@ permissions}`) y `daemon.close()` (vuelve al demonio local).
 
 | Opción | Para qué |
 |---|---|
-| `--listen HOST:PORT` | Dónde escucha (`127.0.0.1:7443`; puerto 0: uno libre, que imprime al arrancar) |
+| `--listen HOST:PORT` | Dónde escucha (`127.0.0.1:7443`; `*`: en todas, IPv4 e IPv6; puerto 0: uno libre, que imprime al arrancar) |
 | `--cert FILE --key FILE` | TLS (`wss://`). Sin ellos solo escucha en 127.0.0.1 o ::1: el token no viaja en claro por la red |
 | `--origin ORIGIN` | Solo páginas de ese origen (se puede repetir). Por defecto, cualquiera: el que manda es el token |
 | `--socket PATH` | El socket del demonio (`KINTSUGI_SOCKET` o `/run/kintsugi/kintsugi.sock`) |
@@ -116,6 +134,11 @@ permissions}`) y `daemon.close()` (vuelve al demonio local).
 | `--max-per-ip N` | Conexiones desde una dirección (16) |
 | `--idle SECONDS` | Cierra una conexión sin mensajes tras este tiempo (600; el plugin manda `hello` cada 4 min) |
 | `--trust-proxy` | Detrás de un proxy local: la dirección sale de `X-Forwarded-For` |
+
+Además, sin opción: como mucho 64 conexiones que aún no han dado su token, y plazos
+que no se alargan mandando poco a poco (10 s para TLS, 20 s para la cabecera, 30 s para
+el token, 30 s para que el otro lado lea cada respuesta). El demonio deja 16
+conexiones y 100 órdenes por segundo a cada equipo, entre todas las suyas.
 
 `GET /health` responde `ok` (para un proxy o un monitor).
 
@@ -145,7 +168,9 @@ permissions}`) y `daemon.close()` (vuelve al demonio local).
   `kintsugictl remote check`) es de Kintsugi: `kit/vm/src/remoto/`.
 - `src/pair.c`: emparejar con un código: el formato, la huella, los intentos por
   dirección y la conexión con el demonio.
-- `src/main.c`: opciones, TLS (OpenSSL), un hilo por conexión, límites.
+- `src/canal.c`: TLS (OpenSSL) y los sockets, con plazos. `tls_fuerte` está también en
+  `kit/vm/src/remoto/remoto.c` de Kintsugi: se cambian a la vez.
+- `src/main.c`: opciones, un hilo por conexión, límites, y releer el certificado.
 - En el demonio (Kintsugi): `kit/vm/src/demonio/protocolo.c` (orden `remote` y lo que
   puede una conexión remota) y `token.c` (tokens remotos).
 
@@ -159,11 +184,14 @@ cmake --preset debug-asan && cmake --build --preset debug-asan && ctest --preset
 
 Ninguna toca el demonio ni los servicios del sistema:
 
-- `GatewayTests` (`tests/run_gateway.js`): la pasarela con un demonio de
-  mentira en una carpeta temporal: el token, las órdenes, los mensajes que se
-  rechazan y `/health`.
-- `GatewayPair` (`tests/pair.py`, con `python3` y `openssl`): lo mismo con TLS y un
-  certificado temporal: emparejar, sus errores y límites, y que el token sigue igual.
+- `GatewayPair` (`tests/pair.py`, con `python3` y `openssl`): la pasarela con un demonio de mentira
+  y un certificado temporal: emparejar, sus errores y límites, y el token.
+- `GatewayLimits` (`tests/limits.py`): los mensajes que se rechazan, `/health`, los plazos, los sitios, la
+  memoria tras una respuesta grande, quedarse sin descriptores y renovar el certificado.
+- `GatewayReal` (`tests/real.py`): con el demonio, `kintsugictl` y el instalador de Kintsugi (los de la
+  carpeta de `KINTSUGICTL`): poner la pasarela, emparejar, casi 200 conexiones a la vez y renovar
+  desde los dos equipos. En una red y con usuarios propios (`unshare`); si no se puede, se salta.
+  `tests/gateway.py` es lo que comparten las tres.
 - `GatewayPairUnit` (`tests/pair_test.c`): el formato exacto y cuándo se olvida un intento.
 - `GatewayInstall_dinit` y `GatewayInstall_systemd` (`tests/install.sh`): el archivo que
   se instala con cada sistema de inicio (`-DKINTSUGI_INIT=dinit`, `systemd` o

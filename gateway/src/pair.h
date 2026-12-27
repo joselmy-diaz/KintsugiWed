@@ -12,10 +12,11 @@
 
 #define PAIR_INTENTOS  4        // fallidos por dirección en PAIR_VENTANA (el demonio anula un código a los 5)
 #define PAIR_VENTANA   600.0    // segundos: lo que dura un código
+#define PAIR_HUELLA    64       // cifras
 #define PAIR_PLAZO     10.0     // segundos para que conteste el demonio
 
-/** Guarda la huella (SHA-256 del DER) del certificado que usa `ctx`. Antes de aceptar conexiones. */
-bool pair_huella(SSL_CTX* ctx);
+/** La huella (SHA-256 del DER) del certificado que vio el cliente de esta conexión. */
+bool pair_huella(SSL* ssl, char huella[PAIR_HUELLA + 1]);
 
 /** ¿El primer mensaje pide emparejar? (aunque esté mal formado: entonces no es un token) */
 bool pair_es(const uint8_t* msg, size_t len);
@@ -38,8 +39,9 @@ typedef struct {
     char        nombre[64]; // del token, si se emparejó (para el registro)
 } PairRespuesta;
 
-/** Atiende el mensaje entero. `conectar` abre una conexión nueva con el demonio (o -1). */
-void pair_atender(const uint8_t* msg, size_t len, const char* ip, int (*conectar)(void), PairRespuesta* r);
+/** Atiende el mensaje entero. huella: "" sin TLS. `conectar` abre una conexión nueva con el demonio (o -1). */
+void pair_atender(const uint8_t* msg, size_t len, const char* ip, const char* huella, int (*conectar)(void),
+                  PairRespuesta* r);
 
 /** Borra de la memoria la respuesta y la libera. */
 void pair_soltar(PairRespuesta* r);

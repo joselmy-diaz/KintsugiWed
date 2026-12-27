@@ -1,6 +1,7 @@
 // Emparejar con un código (pair.h).
 #define _GNU_SOURCE
 #include "pair.h"
+#include "canal.h"
 #include <errno.h>
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
@@ -11,18 +12,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
-#include <time.h>
 #include <unistd.h>
 
 #define HEX 64                          // cifras de un SHA-256 y del NONCE
 #define MENSAJE (5 + HEX + 1 + HEX)     // "pair " NONCE " " PROOF_C
-#define RESPUESTA_MAX (64u * 1024)      // un token remoto ocupa como mucho 24 KiB
+#define RESPUESTA_MAX (64u * 1024)      // de sobra para un token
 #define DIRECCIONES 1024
 
-static char huella[HEX + 1];            // "" sin TLS
-
-bool pair_huella(SSL_CTX* ctx) {
-    X509* hoja = SSL_CTX_get0_certificate(ctx);
+bool pair_huella(SSL* ssl, char huella[PAIR_HUELLA + 1]) {
+    X509* hoja = SSL_get_certificate(ssl);
     unsigned char bytes[EVP_MAX_MD_SIZE];
     unsigned int n = 0;
     if (!hoja || X509_digest(hoja, EVP_sha256(), bytes, &n) != 1 || n * 2 != HEX) return false;
@@ -98,29 +96,11 @@ void pair_perdonar(const char* ip) {
 
 // --- el demonio ------------------------------------------------------------------
 
-static double ahora(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec + ts.tv_nsec / 1e9;
-}
-
-// Espera al socket hasta `hasta`; false si se acabó el plazo.
-static bool esperar(int fd, short que, double hasta) {
-    for (;;) {
-        double queda = hasta - ahora();
-        if (queda <= 0) return false;
-        struct pollfd p = { fd, que, 0 };
-        int r = poll(&p, 1, (int)(queda * 1000) + 1);
-        if (r > 0) return true;
-        if (r < 0 && errno != EINTR) return false;
-    }
-}
-
 // Manda la orden y lee una línea, todo dentro del plazo. NULL si no llegó entera.
 static char* preguntar(int fd, const char* orden, size_t len) {
-    double hasta = ahora() + PAIR_PLAZO;
+    double hasta = canal_ahora() + PAIR_PLAZO;
     for (size_t hecho = 0; hecho < len;) {
-        if (!esperar(fd, POLLOUT, hasta)) return NULL;
+        if (!canal_esperar(fd, POLLOUT, hasta)) return NULL;
         ssize_t w = send(fd, orden + hecho, len - hecho, MSG_NOSIGNAL | MSG_DONTWAIT);
         if (w < 0 && (errno == EINTR || errno == EAGAIN)) continue;
         if (w <= 0) return NULL;
@@ -128,7 +108,7 @@ static char* preguntar(int fd, const char* orden, size_t len) {
     }
     char* linea = malloc(RESPUESTA_MAX);
     size_t n = 0;
-    while (linea && n < RESPUESTA_MAX && esperar(fd, POLLIN, hasta)) {
+    while (linea && n < RESPUESTA_MAX && canal_esperar(fd, POLLIN, hasta)) {
         ssize_t r = recv(fd, linea + n, RESPUESTA_MAX - n, MSG_DONTWAIT);
         if (r < 0 && (errno == EINTR || errno == EAGAIN)) continue;
         if (r <= 0) break;
@@ -151,7 +131,8 @@ static void fallo(PairRespuesta* r, const char* codigo, const char* error, int c
     r->motivo = motivo;
 }
 
-void pair_atender(const uint8_t* msg, size_t len, const char* ip, int (*conectar)(void), PairRespuesta* r) {
+void pair_atender(const uint8_t* msg, size_t len, const char* ip, const char* huella, int (*conectar)(void),
+                  PairRespuesta* r) {
     memset(r, 0, sizeof *r);
     if (!huella[0]) {
         fallo(r, "pair", "pairing needs a gateway with TLS (--cert and --key)", 1008, "pairing needs TLS");
@@ -161,7 +142,7 @@ void pair_atender(const uint8_t* msg, size_t len, const char* ip, int (*conectar
         fallo(r, "usage", "usage: pair NONCE PROOF", 1008, "bad pair message");
         return;
     }
-    if (!pair_intento(ip, ahora())) {
+    if (!pair_intento(ip, canal_ahora())) {
         fallo(r, "limit", "too many failed attempts from this address: try again in 10 minutes", 1008, "too many attempts");
         return;
     }
