@@ -48,6 +48,9 @@ const isSafeInt = (x) => Number.isInteger(x) && Math.abs(x) <= Number.MAX_SAFE_I
 class Raised { constructor(value) { this.value = value; } }
 class Stopped {}
 const TRACE_LINES = 8, NESTED_MAX = 256;
+// Instrucciones seguidas sin otro tope. No Infinity: un entero pequeño se resta
+// en cada instrucción sin pasar por double.
+const LONG_RUN = 1_000_000_000;
 
 /** vm_math: dos números; si no, error y null. */
 function math(vm, a, b, op) {
@@ -113,6 +116,8 @@ export class VM {
         this.host = options.host || {};   // lo que el anfitrión da a los plugins (red, DOM...)
         this.errors = 0;
         this.life = { ended: false };      // lo comparten las VMs de fork()
+        // Instrucciones que quedan (maxSteps) y si ya se acabaron; también compartido.
+        this.limit = { max: Infinity, left: Infinity, over: false };
         this.stateListeners = new Set();   // a quién avisa touch()
         this.reset();
         if (!this.root.has(this.name)) this.root.put(this.name, new KDict("table"));
@@ -473,7 +478,7 @@ export class VM {
             this.log("ERROR", `vm_call: the value is not a function (${kindName(func)})`);
             return null;
         }
-        if (this.exitCode !== null) return null;   // tras exit() no se ejecuta nada más
+        if (this.exitCode !== null || this.limit.over) return null;   // tras exit() no se ejecuta nada más
         if (this.nested >= NESTED_MAX) {
             this.log("ERROR", `CALL: too many functions called from inside map, forEach... (depth ${this.nested})`);
             return null;
@@ -490,13 +495,18 @@ export class VM {
         try {
             this.running = true;
             while (this.running && this.frames.length > baseDepth) {
-                if (this.execute(baseDepth, Infinity) !== "ok") break;
+                const status = this.execute(baseDepth, LONG_RUN);
+                if (status === "budget") {
+                    if (this.limit.left > 0) continue;
+                    this.stopOver();
+                }
+                if (status !== "ok") break;
             }
             if (this.frames.length > baseDepth) {
                 // Con exit() la función no termina: no es un error.
                 // Antes salen sus marcos: sus try ya no cuentan.
                 while (this.frames.length > baseDepth) this.leave(null);
-                if (this.exitCode === null) this.log("ERROR", "vm_call: the function ended with an error");
+                if (this.exitCode === null && !this.limit.over) this.log("ERROR", "vm_call: the function ended with an error");
             }
             if (this.stack.length > baseSp) result = this.stack[this.stack.length - 1];
             this.stack.length = baseSp;
@@ -510,7 +520,7 @@ export class VM {
             this.inPlugin = inPlugin;
             this.nested--;
             this.pc = savedPc;
-            this.running = savedRunning && this.exitCode === null;
+            this.running = savedRunning && this.exitCode === null && !this.limit.over;
             this.opPc = savedOp;
         }
         return result;
@@ -545,7 +555,7 @@ export class VM {
         if (!(func instanceof UserFunction) && !closureFunction(func)) {
             return Promise.resolve(this.call(func, args));
         }
-        if (this.exitCode !== null) return Promise.resolve(null);
+        if (this.exitCode !== null || this.limit.over) return Promise.resolve(null);
         const outer = this.saveState();
         this.stack = []; this.locals = []; this.frames = [];
         this.context = this.globals; this.nested = 0; this.awaitCall = false;
@@ -572,7 +582,7 @@ export class VM {
     }
 
     /** budget: instrucciones seguidas antes de dejar correr a los demás; stop(): ¿hay que dejarlo? */
-    async runTask(task, { budget = Infinity, stop = null } = {}) {
+    async runTask(task, { budget = LONG_RUN, stop = null } = {}) {
         for (;;) {
             const outer = this.saveState();
             this.restoreState(task);
@@ -597,7 +607,8 @@ export class VM {
                 if (task.awaitCall) { task.awaitCall = false; task.stack[top] = w.result; task.failed = w.error; }
                 continue;
             }
-            if (status === "budget") {
+            if (status === "budget" && this.limit.left <= 0) { this.stopOver(); stopped = true; }
+            else if (status === "budget") {
                 task = this.saveState();
                 this.restoreState(outer);
                 await new Promise((resolve) => setTimeout(resolve, 0));
@@ -608,7 +619,7 @@ export class VM {
             const result = finished && this.stack.length ? this.stack[this.stack.length - 1] : null;
             if (!finished && !stopped && this.exitCode === null) this.log("ERROR", "the task ended with an error");
             this.restoreState(outer);
-            if (this.exitCode !== null) this.running = false;
+            if (this.exitCode !== null || this.limit.over) this.running = false;
             return result;
         }
     }
@@ -647,32 +658,29 @@ export class VM {
      * terminar: true si acabó bien (también con exit(code): ver exitCode),
      * false si se paró por un error.
      * yieldEvery: cada cuántas instrucciones deja correr al navegador;
-     * maxSteps: tope de instrucciones (fuzzing, código que no es de fiar).
+     * maxSteps: tope de instrucciones (fuzzing, código que no es de fiar);
+     * cuentan también las que se ejecutan dentro de un map, un sort o parallel.
      */
     async run(options = {}) {
         this.life.ended = false;
+        this.limit.max = this.limit.left = options.maxSteps ?? Infinity;
+        this.limit.over = false;
         try {
             return await this.runProgram(options);
         } finally {
+            this.limit.left = Infinity;   // los eventos de después no tienen tope
             this.life.ended = true;   // lo que siga en segundo plano (parallel) se corta
         }
     }
 
-    async runProgram({ yieldEvery = 1_000_000, maxSteps = Infinity }) {
+    async runProgram({ yieldEvery = 1_000_000 }) {
         this.pc = 0;
         this.running = this.code.length > 0;
-        let steps = 0;
         while (this.running) {
             let status;
-            if (steps >= maxSteps) {
-                this.log("ERROR", `the program ran more than ${maxSteps} instructions; stopped`);
-                this.running = false;
-                return false;
-            }
+            if (this.limit.left <= 0) { this.stopOver(); return false; }
             try {
-                const budget = Math.min(yieldEvery, maxSteps - steps);
-                steps += budget;
-                status = this.execute(NO_DEPTH, budget);
+                status = this.execute(NO_DEPTH, yieldEvery);
             } catch (e) {
                 if (e instanceof Stopped) { this.running = false; return false; }
                 // Bytecode roto (lecturas fuera del código, pila vacía...): un
@@ -699,7 +707,16 @@ export class VM {
                 return this.exitCode !== null;
             }
         }
-        return true;
+        return !this.limit.over;
+    }
+
+    /** Se acabaron las instrucciones de maxSteps: se dice una vez y no se ejecuta nada más. */
+    stopOver() {
+        if (!this.limit.over) {
+            this.limit.over = true;
+            this.report(`the program ran more than ${this.limit.max} instructions; stopped`);
+        }
+        this.running = false;
     }
 
     /**
@@ -708,8 +725,10 @@ export class VM {
      * "ok" | "await" | "budget" | "halt".
      */
     execute(baseDepth, budget) {
-        const active = this.active;
+        const active = this.active, { limit } = this;
+        if (budget > limit.left) budget = limit.left;
         for (;;) {
+            const start = this.budgetLeft = budget;
             this.active = active + 1;
             try {
                 if (this.failed) this.failWait();
@@ -717,16 +736,21 @@ export class VM {
             } catch (e) {
                 if (!(e instanceof Raised) || !this.toCatch(e, baseDepth)) throw e;
                 // Cada captura gasta: while (true) { try {...} } deja correr a los demás.
-                if ((budget -= 1000) <= 0) return "budget";
+                budget = this.budgetLeft -= 1000;
+                if (budget <= 0) return "budget";
             } finally {
                 this.active = active;
+                // Lo de una llamada anidada ya lo descontó ella; aquí, solo lo de este nivel.
+                if (limit.left !== Infinity) limit.left -= start - this.budgetLeft;
             }
         }
     }
 
     executeSome(baseDepth, budget) {
         const code = this.code;
-        while (this.running) {
+        // budget es una variable y no un campo (se resta en cada instrucción): al
+        // salir, por donde sea, se apunta lo que queda.
+        try { while (this.running) {
             if (this.pc >= code.length) { this.running = false; return "ok"; }
             if (this.pc < 0) throw new Halt(`jump outside the code (pc ${this.pc})`);
             if (--budget < 0) return "budget";
@@ -1035,7 +1059,7 @@ export class VM {
                     this.running = false;
                     return "halt";
             }
-        }
+        } } finally { this.budgetLeft = budget; }
         return "ok";
     }
 

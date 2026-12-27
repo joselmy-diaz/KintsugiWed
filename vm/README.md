@@ -36,7 +36,10 @@ await vm.run();          // true si acabó bien
 
 `vm.run({ yieldEvery, maxSteps })`: cada cuántas instrucciones deja correr
 al navegador (por defecto 1 000 000) y un tope de instrucciones para código
-que no es de fiar.
+que no es de fiar. El tope cuenta todo lo que ejecuta el programa, también
+dentro de un `map`, un `sort` o `parallel`; al llegar a él lo dice una vez y
+`run` da `false`. Sin tope, un bucle sin fin dentro de un `map` no deja correr
+a la página: ahí la VM no puede parar a medias.
 
 Un plugin es un objeto de funciones `(ctx, args, self) => valor`; `ctx.vm`
 es la VM. Una función que tarda devuelve un `Waiter` (una promesa): `await`
@@ -73,6 +76,8 @@ Límites que vienen de JavaScript (un solo hilo y sin bloquear):
   Fuera de eso (`await` en el programa y en sus funciones) funciona igual
   que en C.
 - `vm.run` y `vm.state` (VMs en otros hilos) no están.
+- Un entero de más de 2^53 no es exacto (en C lo es hasta 64 bits):
+  `9007199254740993` es ya `9007199254740992` al cargar el programa.
 - Un número decimal con valor entero (`2.0`) se trata como entero: solo
   cambia cómo se imprime dentro de un arreglo a partir de 1e6.
 
@@ -80,6 +85,7 @@ Límites que vienen de JavaScript (un solo hilo y sin bloquear):
 
 ```sh
 node vm/tests/run_lenguaje.js [kintsugictl] [nombre...]
+node vm/tests/run_limit.js [kintsugictl]
 node vm/tests/run_pick.js [kintsugictl]
 node vm/tests/fuzz_kbc.js [segundos] [semilla] [kintsugictl]
 ```
@@ -87,12 +93,13 @@ node vm/tests/fuzz_kbc.js [segundos] [semilla] [kintsugictl]
 - `run_lenguaje.js`: los `tests/lenguaje/*.pz` de Kintsugi, con su `.esperado` (salta los que piden otra máquina, procesos
   o archivos de verdad), y los propios de `tests/scripts/`, cuyo `.esperado` es lo
   que imprime la VM en C. También que un `.kbc` de otra versión no se carga.
+- `run_limit.js`: `maxSteps` corta los programas sin fin, también dentro de un `map` o de `parallel`.
 - `run_pick.js`: el plugin `pick` con una página de mentira.
 - `fuzz_kbc.js`: `.kbc` cambiados al azar: tienen que acabar en un error, nunca en
   una excepción ni en un cuelgue.
 
 Buscan Kintsugi en `~/Desktop/Kintsugi` (al lado de la carpeta de los
-proyectos) o en `KINTSUGI_DIR`. En CTest: `WebVmLanguage`, `WebVmPick` y `WebVmFuzz`.
+proyectos) o en `KINTSUGI_DIR`. En CTest: `WebVmLanguage`, `WebVmLimit`, `WebVmPick` y `WebVmFuzz`.
 
 ## Archivos
 

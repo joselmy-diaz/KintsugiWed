@@ -22,6 +22,7 @@ import { KINTSUGI_DIR, kintsugictl } from "./paths.js";
 
 const SKIP = new Map([
     ["archivos", "fs plugin (files on disk)"],
+    ["big_ints", "numbers are doubles: exact up to 2^53"],
     ["vm_run", "vm.run (VMs in other threads)"],
     ["vm_module", "vm.run and vm.state (VMs in other threads)"],
     ["waiters", "await inside map blocks the thread"],
