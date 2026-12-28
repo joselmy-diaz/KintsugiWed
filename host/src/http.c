@@ -229,23 +229,6 @@ bool request_read(int fd, Request* r) {
     return ok;
 }
 
-int request_body(int fd, Request* r, size_t max) {
-    if (!r->length || !*r->length || r->length[strspn(r->length, "0123456789")]) return 411;
-    size_t len = strlen(r->length) > 12 ? SIZE_MAX : (size_t)strtoull(r->length, NULL, 10);
-    if (len > max) return 413;
-    int64_t until = clock_ms() + BODY_MS;
-    while (r->rest.len < len) {
-        struct pollfd p = { .fd = fd, .events = POLLIN };
-        int64_t left = until - clock_ms();
-        char part[65536];
-        ssize_t n = left > 0 && poll(&p, 1, (int)left) > 0 ? recv(fd, part, sizeof part, 0) : 0;
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) return 400;
-        buf_add(&r->rest, part, (size_t)n);
-    }
-    return r->rest.len == len ? 0 : 400;
-}
-
 const char* request_header(const Request* r, const char* name) {
     for (size_t i = 0; i < r->field_count; i++) if (strcasecmp(r->fields[i][0], name) == 0) return r->fields[i][1];
     return NULL;

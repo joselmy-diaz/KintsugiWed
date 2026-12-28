@@ -182,13 +182,9 @@ int export_app(Program* p, const char* to, const char* const* with, size_t with_
     Export e = { 0 };
     Buf error = { 0 }, modules = { 0 }, folders = { 0 }, page = { 0 };
     if (!realpath(p->dir, e.from)) fail("%s: %s", p->dir, strerror(errno));
-    if (!parts_need("site") || !parts_need("vm") || !parts_need("trama")) return 1;
     if (!programs_compile(p, &error)) fail("%s cannot run in the browser:\n%s", p->name, error.data);
-    if (programs_modules(p, &modules)) {
-        Buf names = { 0 };
-        modules_names(&modules, &names);
-        fail("%s uses modules (%s), and they need a computer that runs them: a folder of files cannot. Use kintsugictl web --site", p->name, names.len ? names.data : "!# connect");
-    }
+    if (programs_modules(p, &modules))
+        fail("%s uses modules (%s), and they need a computer that runs them: a folder of files cannot. Use kintsugictl server", p->name, modules.data);
 
     // Primero, todo lo que puede estar mal; la carpeta se toca después.
     if (!realpath(to, e.to)) e.to[0] = '\0';   // aún no está
@@ -199,7 +195,6 @@ int export_app(Program* p, const char* to, const char* const* with, size_t with_
         if (!text) continue;
         for (size_t i = 0; i < sizeof OPTIONAL / sizeof *OPTIONAL; i++) {
             if (named[i] || strcmp(text, OPTIONAL[i][0]) != 0) continue;
-            if (!parts_need(OPTIONAL[i][1])) return 1;
             named[i] = true;
         }
         add_named(&e, text, &folders);

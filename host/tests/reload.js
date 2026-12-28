@@ -32,10 +32,9 @@ async function serve(...args) {
     s.link = /http:\S+/.exec(s.out)[0];
     s.origin = new URL(s.link).origin;
     s.threads = () => readdirSync(`/proc/${child.pid}/task`).length;
-    s.cookie = s.link.includes("key=") ? (await fetch(s.link, { redirect: "manual" })).headers.get("set-cookie").split(";")[0] : "";
     /** {status, type, text (lo que va llegando), leave}: sin esperar a que acabe. */
     s.open = (path, headers = {}) => new Promise((resolve, reject) => {
-        const r = request(s.origin + path, { headers: { cookie: s.cookie, ...headers } }, (res) => {
+        const r = request(s.origin + path, { headers }, (res) => {
             const a = { status: res.statusCode, type: res.headers["content-type"], text: "", ended: false, leave: () => r.destroy() };
             res.on("data", (d) => { a.text += d; }).on("end", () => { a.ended = true; }).on("error", () => {});
             resolve(a);
@@ -51,22 +50,11 @@ const waits = (page) => { const m = /reload\("([^"]+)", "(\d+)"\)/.exec(page.tex
 
 const app = (text, more = "") => `!# import "trama"\n${more}function App() { return <ui><text>${text}</text></ui>; }\nawait trama.window(App);\n`;
 const lib = (text) => `function word() { return "${text}"; }\n`;
-const module = (text) => `!# module\n!# export said for everyone\nfunction said() { return "${text}"; }\n`;
-const main = (text) => app(`${text} {word()} {p.word()} {told}`, '!# include "../shared/one.pz"\n!# import "./parts/two.pz" in p\n!# connect "./mod.pz" in m\nvar told = m.said();\n');
+const main = (text) => app(`${text} {word()} {p.word()}`, '!# include "../shared/one.pz"\n!# import "./parts/two.pz" in p\n');
 put("shared/one.pz", lib("one"));
 put("apps/parts/two.pz", lib("two"));
-put("apps/mod.pz", module("mod"));
 put("apps/main.pz", main("main"));
 put("apps/other.pz", app("other"));
-const site = (more) => `!# import "./words.pz" in w\n!# export site\nvar site = {title: w.word(), port: 0, pages: {"/": "home.pz", "/notes/:id": "note.pz"}, theme: "theme.conf"${more}};\n`;
-for (const at of ["site", "open"]) {
-    put(`${at}/site.pz`, site(at === "open" ? ", public: true" : ""));
-    put(`${at}/words.pz`, lib("Title"));
-    put(`${at}/home.pz`, app("home"));
-    put(`${at}/note.pz`, app("note {word()}", '!# include "../shared/one.pz"\n'));
-    put(`${at}/theme.conf`, "canvas=#102030\n");
-}
-
 function findBrowser() {
     if (process.env.TRAMA_BROWSER) return process.env.TRAMA_BROWSER.split(" ").filter(Boolean);
     for (const name of ["chromium", "chromium-browser", "google-chrome", "brave", "brave-browser"]) {
@@ -105,7 +93,6 @@ try {
     check(at, "the page knows where to wait");
     if (at) {
         // Quién puede.
-        check((await s.open(at, { cookie: "" })).type !== "text/event-stream", "not without a session");
         for (const [name, headers] of Object.entries({ Host: { host: "evil.example" }, Origin: { origin: "http://evil.example" }, "Sec-Fetch-Site": { "sec-fetch-site": "cross-site" } })) {
             check((await s.open(at, headers)).status === 403, `not with another ${name}`);
         }
@@ -131,50 +118,36 @@ try {
         check(await until(() => s.threads() <= idle, 10000), `closed pages leave no threads: ${s.threads()} and there were ${idle}`);
     }
 
-    // Un sitio público, solo si se pide.
-    const quiet = await serve("--site", join(work, "open/site.pz"));
-    check(!(await quiet.page("/")).text.includes("reload") && (await quiet.page("/_reload?since=1")).status === 404 && (await quiet.page("/_page/0/_reload?since=1")).status === 404, "a public site does not do it");
-    put("open/home.pz", "var = 1;\n");
-    check(!(await quiet.page("/")).text.includes("Syntax error"), "nor shows its errors");
-    const loud = await serve("--site", join(work, "open/site.pz"), "--reload");
-    const wrong = await loud.page("/");
-    check(wrong.status === 500 && wrong.text.includes("Syntax error") && waits(wrong) && loud.out.includes("not for publishing"), "with --reload it does, and shows them");
-    put("open/home.pz", app("home"));
-
     if (found) {
         const b = await openBrowser();
-        await b.go(s.link);
-        await sleep(300);
         await b.go(`${s.origin}/main?arg=1#/two/3`);
-        check(await b.sees("main uno two mod"), `the program: ${await b.js("document.body.innerText")}`);
+        check(await b.sees("main uno two"), `the program: ${await b.js("document.body.innerText")}`);
         const same = async (what) => check((await b.js("location.href")) === `${s.origin}/main?arg=1#/two/3`, `${what}: the same address`);
         await b.js("window.old = true");
         put("apps/main.pz", main("MAIN"));
-        check(await b.sees("MAIN uno two mod") && !(await b.js("window.old")), "its file"); await same("its file");
+        check(await b.sees("MAIN uno two") && !(await b.js("window.old")), "its file"); await same("its file");
         put("apps/parts/two.pz", lib("dos"));
-        check(await b.sees("MAIN uno dos mod"), "what it imports");
+        check(await b.sees("MAIN uno dos"), "what it imports");
         put("shared/one.pz", lib("1"));
-        check(await b.sees("MAIN 1 dos mod"), "what it includes");
-        put("apps/mod.pz", module("MOD"));
-        check(await b.sees("MAIN 1 dos MOD"), "a module of it");
+        check(await b.sees("MAIN 1 dos"), "what it includes");
         // Como guardan muchos editores: otro archivo que toma su nombre.
         put("apps/main.pz~", main("Moved"));
         renameSync(join(work, "apps/main.pz~"), join(work, "apps/main.pz"));
-        check(await b.sees("Moved 1 dos MOD"), "a file put on top of it");
+        check(await b.sees("Moved 1 dos"), "a file put on top of it");
         // Con un error, y otra vez bien.
         put("apps/parts/two.pz", "function word() { return 2 +; }\n");
         check(await b.sees("two.pz:1: Syntax error"), "an error is shown"); await same("with an error");
         put("apps/parts/two.pz", "function word() { return (; }\n// x\n");
         await sleep(800);
         put("apps/parts/two.pz", lib("three"));
-        check(await b.sees("Moved 1 three MOD"), "and it comes back when it is right"); await same("after an error");
+        check(await b.sees("Moved 1 three"), "and it comes back when it is right"); await same("after an error");
         rmSync(join(work, "apps/main.pz"));
         check(await b.sees("main.pz"), "without its file it says so");
         await b.js("window.old = true");
         await sleep(2500);
         check(await b.js("window.old"), "once, not again and again");
         put("apps/main.pz", main("Back"));
-        check(await b.sees("Back 1 three MOD"), "and it comes back with it");
+        check(await b.sees("Back 1 three"), "and it comes back with it");
         // Una pestaña que no se ve no espera; al volver, se pone al día.
         await until(() => s.threads() > idle);
         await b.js("Object.defineProperty(document, 'hidden', { configurable: true, value: true }); document.dispatchEvent(new Event('visibilitychange')); window.old = true;");
@@ -183,33 +156,10 @@ try {
         await sleep(1200);
         check(await b.js("window.old"), "nor loads again while it is hidden");
         await b.js("delete document.hidden; document.dispatchEvent(new Event('visibilitychange'));");
-        check(await b.sees("Shown 1 three MOD"), "it does when it is seen again");
+        check(await b.sees("Shown 1 three"), "it does when it is seen again");
 
-        // Los sitios: con clave, y uno público con --reload.
-        const closed = await serve("--site", join(work, "site/site.pz"));
-        for (const [name, x] of [["site", closed], ["open", loud]]) {
-            await b.go(x.link);   // la primera vez propone hacer una cuenta
-            await sleep(300);
-            await b.go(x.origin);
-            check(await b.sees("home"), `${name}: its page: ${await b.js("document.body.innerText")}`);
-            await b.go(`${x.origin}/notes/7`);
-            check(await b.sees("note 1"), `${name}: a page with its include`);
-            put("shared/one.pz", lib(`far ${name}`));
-            check(await b.sees(`note far ${name}`), `${name}: a file out of its folder`);
-            put(`${name}/words.pz`, lib("Changed"));
-            check(await until(async () => (await b.js("document.title")) === "Changed"), `${name}: what site.pz imports`);
-            await b.sees("note");
-            const color = () => b.js("[...document.querySelectorAll('body, body *')].map((e) => getComputedStyle(e).backgroundColor).join()");
-            put(`${name}/theme.conf`, "canvas=#405060\n");
-            check(await until(async () => (await color())?.includes("rgb(64, 80, 96)")), `${name}: its theme: ${await color()}`);
-            put(`${name}/site.pz`, "!# export site\nvar site = {pages: 5};\n");
-            check(await b.sees("pages must be an object"), `${name}: an error of site.pz`);
-            put(`${name}/site.pz`, site(name === "open" ? ", public: true" : ""));
-            check(await b.sees(`note far ${name}`) && (await b.js("location.pathname")) === "/notes/7", `${name}: and back, in the same page`);
-            put("shared/one.pz", lib("1"));
-        }
         await b.close();
-        for (const x of [s, closed, loud]) check(await until(() => x.threads() <= idle, 10000), `a closed tab leaves no threads: ${x.threads()}`);
+        check(await until(() => s.threads() <= idle, 10000), `a closed tab leaves no threads: ${s.threads()}`);
     }
 } catch (e) { check(false, e.stack); }
 

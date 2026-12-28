@@ -1,7 +1,7 @@
 // Plugin daemon (kit/vm/plugins/daemon.c) para la VM web: el estado global y
 // los módulos del demonio a través de kintsugi-gateway (WebSocket), con los
 // permisos de un token remoto (kintsugictl remote add). Diseño:
-// gateway/README.md.
+// README.md de KintsugiGateway.
 //
 //   daemon.connect("wss://casa:7443/", "TOKEN");   // true si el demonio lo acepta
 //   var luz = daemon.read("home.light");

@@ -2,8 +2,6 @@
 #include "host.h"
 #include <errno.h>
 #include <fcntl.h>
-#include <openssl/evp.h>
-#include <openssl/rand.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdarg.h>
@@ -86,45 +84,15 @@ void buf_uri(Buf* b, const char* text) {
     }
 }
 
-void buf_drop(Buf* b, size_t len) {
-    b->off += len;
-    if (b->off >= b->len) b->off = b->len = 0;
-}
-
 void buf_free(Buf* b) {
     free(b->data);
     *b = (Buf){ 0 };
 }
 
-static int64_t clock_of(clockid_t id) {
+int64_t clock_ms(void) {
     struct timespec t;
-    clock_gettime(id, &t);
+    clock_gettime(CLOCK_MONOTONIC, &t);
     return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-}
-int64_t now_ms(void) { return clock_of(CLOCK_REALTIME); }
-int64_t clock_ms(void) { return clock_of(CLOCK_MONOTONIC); }
-
-static void random_bytes(unsigned char* out, size_t bytes) {
-    if (RAND_bytes(out, (int)bytes) != 1) fail("no random numbers");
-}
-
-void random_url(char* out, size_t bytes) {
-    unsigned char raw[48];
-    if (bytes > sizeof raw) abort();
-    random_bytes(raw, bytes);
-    EVP_EncodeBlock((unsigned char*)out, raw, (int)bytes);
-    for (char* c = out; *c; c++) {
-        if (*c == '+') *c = '-';
-        else if (*c == '/') *c = '_';
-        else if (*c == '=') { *c = '\0'; break; }
-    }
-}
-
-void random_hex(char* out, size_t bytes) {
-    unsigned char raw[32];
-    if (bytes > sizeof raw) abort();
-    random_bytes(raw, bytes);
-    for (size_t i = 0; i < bytes; i++) snprintf(out + i * 2, 3, "%02x", raw[i]);
 }
 
 bool read_file(const char* path, Buf* out) {

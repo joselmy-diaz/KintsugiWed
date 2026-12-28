@@ -21,15 +21,13 @@
 
 #define MAX_WAITING 48      // páginas esperando: que quede sitio para lo demás (MAX_CONNECTIONS)
 #define BEAT_MS 25000       // cada cuánto se escribe algo, por si al otro lado ya no hay nadie
-#define LIFE_MS 600000      // luego la página lo pide otra vez, y se vuelve a mirar su sesión
+#define LIFE_MS 600000      // luego la página lo pide otra vez
 #define SETTLE_MS 60        // guardar varios archivos es un solo cambio
 #define LOOK_MS 1000        // sin inotify
 
 static atomic_int waiting;
 
 typedef struct { char** at; size_t count; bool folders; } Sources;   // folders: también los .pz de al lado
-
-bool reload_on(void) { return host.reload || !(host.site && site_public()); }
 
 // El reloj de las fechas de los archivos.
 int64_t reload_clock(void) {
@@ -39,7 +37,6 @@ int64_t reload_clock(void) {
 }
 
 void reload_script(Buf* b, const char* address, int64_t since) {
-    if (!reload_on()) return;
     buf_text(b, "<script type=\"module\">import { reload } from \"/_web/site/src/reload.js\"; reload(");
     buf_json(b, address);
     buf_printf(b, ", \"%lld\");</script>", (long long)since);
@@ -55,12 +52,12 @@ static void sources_free(Sources* s) {
     free(s->at);
 }
 
-// Los archivos de `file`, que dice kintsugictl. `here`: corre en este equipo (site.pz).
-static void sources_of(Sources* s, const char* file, bool here) {
+// Los archivos de `file`, que dice kintsugictl.
+static void sources_of(Sources* s, const char* file) {
     Buf said = { 0 };
     size_t before = s->count;
     // Si no compila, puede arreglarlo un archivo que aún no existe.
-    if (!programs_tool((char*[]){ (char*)host.kintsugictl, "module", "sources", (char*)file, here ? "--here" : NULL, NULL }, &said)) s->folders = true;
+    if (!programs_tool((char*[]){ (char*)host.kintsugictl, "module", "sources", (char*)file, NULL }, &said)) s->folders = true;
     for (const char* line = said.data; line && *line; line += strcspn(line, "\n"), line += *line == '\n')
         if (strncmp(line, "source /", 8) == 0) add(s, line + 7, strcspn(line + 7, "\n"));
     if (s->count == before) add(s, file, strlen(file));
@@ -83,7 +80,10 @@ static bool newer(const char* path, int64_t since, int64_t now) {
 /** ¿Cambió alguno después de `since`? Cuenta la fecha del nodo: un archivo viejo puesto encima
  *  también es un cambio. Uno que no está: la de su carpeta, que dice cuándo se quitó. */
 static bool changed(const Sources* s, int64_t since) {
-    int64_t now = reload_clock();
+    // Con el reloj exacto: desde Linux 6.13 una fecha puede ir algo por delante del otro.
+    struct timespec exact;
+    clock_gettime(CLOCK_REALTIME, &exact);
+    int64_t now = changed_at(&exact);
     for (size_t i = 0; i < s->count; i++) {
         if (newer(s->at[i], since, now)) return true;
         if (!s->folders && access(s->at[i], F_OK) == 0) continue;
@@ -138,10 +138,10 @@ static bool wait_change(int fd, const Sources* s, int64_t since) {
     return yes;
 }
 
-void reload_answer(int fd, const Request* r, const char* program, const char* site, const char* const* more, void (*then)(int64_t since)) {
-    // Solo las páginas de aquí. Un navegador lo dice siempre; la sesión ya se miró.
-    const char* rest;
-    bool ours = (!r->origin || (same_site(r->origin, r->host, &rest) && !*rest)) && (!r->fetch_site || strcmp(r->fetch_site, "same-origin") == 0);
+void reload_answer(int fd, const Request* r, const char* program) {
+    // Solo las páginas de aquí. Un navegador lo dice siempre.
+    const char* origin = r->origin && strncmp(r->origin, "http://", 7) == 0 ? r->origin + 7 : r->origin;
+    bool ours = (!origin || strcmp(origin, r->host) == 0) && (!r->fetch_site || strcmp(r->fetch_site, "same-origin") == 0);
     char* end = NULL;
     const char* text = strstr(r->query, "since=");
     long long since = text ? strtoll(text + 6, &end, 10) : 0;
@@ -152,11 +152,8 @@ void reload_answer(int fd, const Request* r, const char* program, const char* si
         respond(fd, r, 503, TYPE_TEXT, NULL, "", "too many pages\n", 15);
     } else if (respond_open(fd, "text/event-stream") && send_all(fd, "retry: 1000\n\n", 13)) {
         Sources s = { 0 };
-        if (program) sources_of(&s, program, false);
-        if (site) sources_of(&s, site, true);
-        for (; more && *more; more++) add(&s, *more, strlen(*more));
+        sources_of(&s, program);
         if (wait_change(fd, &s, since)) {
-            if (then) then(since);
             static const char EVENT[] = "event: reload\ndata:\n\n";
             send_all(fd, EVENT, sizeof EVENT - 1);
         }

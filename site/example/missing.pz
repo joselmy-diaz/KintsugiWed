@@ -1,9 +1,0 @@
-!# import "trama"
-
-function App() {
-    return <ui p-8 gap-4 center bg-canvas>
-        <text as="h1" text-[26]>{"There is nothing at " + args()[0]}</text>
-        <button w-auto href="/">Home</button>
-    </ui>;
-}
-trama.window(App, {title: "Not found"});

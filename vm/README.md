@@ -63,7 +63,7 @@ puede esperar.
 | `vm` | `version`, `info`, `has`, `modules`, `functions`, `memory`, `memory_set` |
 | `parallel` | `map`, `run` y `cores`, con los mismos resultados pero en un solo hilo (por turnos): no va más deprisa |
 | `trama` | En `../trama` (se pasa con `plugins: {trama}`): ver su README |
-| `daemon` | Por `kintsugi-gateway` con un token remoto: `daemon.connect(url, token)`, `read`, `write`, `delete`, `wait`, `modules`, `module_exists`, `connected`, `info`, `close` y los módulos con `!# connect`. Sin conectar avisa una vez y da null. Ver `../gateway/README.md` |
+| `daemon` | Por `kintsugi-gateway` con un token remoto: `daemon.connect(url, token)`, `read`, `write`, `delete`, `wait`, `modules`, `module_exists`, `connected`, `info`, `close` y los módulos con `!# connect`. Sin conectar avisa una vez y da null. Ver el `README.md` de KintsugiGateway |
 | `http` | `get`, `post`, `request` y `query`, con `fetch`: el mismo resultado que en C; una dirección relativa es de la página. A otro sitio, solo si él lo permite (CORS). Sin `download` |
 | `terminal` | En `../terminal`: están las funciones, pero en una página no hay terminal (`open` da null y lo dice) |
 | `pick` | Los archivos que elige quien mira la página: `file`, `files`, `text`, `base64` y `save`. Como el de KintsugiPlugins, pero solo se abre tras un clic (lo exige el navegador) |

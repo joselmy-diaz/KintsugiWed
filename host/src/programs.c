@@ -1,11 +1,11 @@
-// Los programas dados en la línea de órdenes y las apps instaladas (las que puso
-// kintsugictl en el menú de aplicaciones: ctl/menu.pz de Kintsugi).
+// Los programas dados en la línea de órdenes, y compilarlos.
 #define _GNU_SOURCE
 #include "host.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,7 +22,7 @@ static pthread_mutex_t code_lock = PTHREAD_MUTEX_INITIALIZER;   // kbc y map
 
 static int by_name(const void* a, const void* b) { return strcmp((*(Program* const*)a)->name, (*(Program* const*)b)->name); }
 
-void program_set(Program* p, const char* file) {
+static void program_set(Program* p, const char* file) {
     const char* base = strrchr(file, '/') + 1;
     Buf url = { 0 };
     *p = (Program){ .name = must(strndup(base, strlen(base) - 3)), .file = must(strdup(file)),
@@ -30,16 +30,6 @@ void program_set(Program* p, const char* file) {
     buf_text(&url, "/");
     buf_uri(&url, p->name);
     p->url = url.data;
-}
-
-void program_clear(Program* p) {
-    free(p->name);
-    free(p->file);
-    free(p->dir);
-    free(p->url);
-    buf_free(&p->kbc);
-    buf_free(&p->map);
-    buf_free(&p->modules);
 }
 
 static void add_one(const char* file, const char* given) {
@@ -133,10 +123,15 @@ bool programs_tool(char* const* argv, Buf* said) {
     return status == 0;
 }
 
+// Lo que dice kintsugictl son líneas "CLAVE VALOR"; cada módulo empieza en su "module NOMBRE".
+static bool modules_find(const Program* p, Buf* out) {
+    return programs_tool((char*[]){ (char*)host.kintsugictl, "module", "of", p->file, NULL }, out);
+}
+
 bool programs_compile(Program* p, Buf* error) {
-    char hex[16], out[PATH_MAX + 32], map[PATH_MAX + 48];
-    random_hex(hex, 6);
-    snprintf(out, sizeof out, "%s/%s.kbc", host.work, hex);
+    static atomic_uint made;   // dos páginas a la vez no comparten archivo
+    char out[PATH_MAX + 32], map[PATH_MAX + 48];
+    snprintf(out, sizeof out, "%s/%u.kbc", host.work, atomic_fetch_add(&made, 1));
     snprintf(map, sizeof map, "%s.map", out);
     bool done = programs_tool((char*[]){ (char*)host.kintsugictl, "-i", "-o", out, p->file, NULL }, error);
     Buf kbc = { 0 }, lines = { 0 };
@@ -170,13 +165,6 @@ bool programs_compile(Program* p, Buf* error) {
     return true;
 }
 
-bool programs_modules(Program* p, Buf* out) {
-    pthread_mutex_lock(&code_lock);
-    if (p->modules.len) buf_add(out, p->modules.data, p->modules.len);
-    pthread_mutex_unlock(&code_lock);
-    return out->len > 0;
-}
-
 bool programs_code(Program* p, bool map, Buf* out) {
     pthread_mutex_lock(&code_lock);
     const Buf* from = map ? &p->map : &p->kbc;
@@ -184,6 +172,17 @@ bool programs_code(Program* p, bool map, Buf* out) {
     if (there) buf_add(out, from->data, from->len);
     pthread_mutex_unlock(&code_lock);
     return there;
+}
+
+bool programs_modules(Program* p, Buf* names) {
+    pthread_mutex_lock(&code_lock);
+    for (const char* line = p->modules.data; line && *line; line += strcspn(line, "\n"), line += *line == '\n') {
+        if (strncmp(line, "module ", 7) != 0) continue;
+        if (names->len) buf_text(names, ", ");
+        buf_add(names, line + 7, strcspn(line + 7, "\n"));
+    }
+    pthread_mutex_unlock(&code_lock);
+    return names->len > 0;
 }
 
 // ---------------------------------------------------------------- el icono
@@ -230,131 +229,4 @@ char* programs_icon(const Program* p) {
     size_t n = strlen(real_dir);
     if (strncmp(real, real_dir, n) != 0 || real[n] != '/' || strstr(real + n, "/.") || !(ends_with(real, ".svg") || ends_with(real, ".png"))) return NULL;
     return must(strdup(real));
-}
-
-// ---------------------------------------------------------------- apps instaladas
-
-static void share_dir(char* out, size_t size) {
-    const char *data = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
-    if (data && *data) snprintf(out, size, "%s", data);
-    else snprintf(out, size, "%s/.local/share", home ? home : "");
-}
-
-// Lo de detrás de KEY= en su línea, o NULL.
-static char* field(const char* text, const char* key) {
-    size_t n = strlen(key);
-    for (const char* line = text; line && *line; line = strchr(line, '\n'), line = line ? line + 1 : NULL)
-        if (strncmp(line, key, n) == 0 && line[n] == '=') return must(strndup(line + n + 1, strcspn(line + n + 1, "\n")));
-    return NULL;
-}
-
-// Solo los iconos que copió kintsugictl.
-static char* icon_file(const char* share, const char* path) {
-    char folder[PATH_MAX], real_folder[PATH_MAX], real[PATH_MAX];
-    if (!path || !*path || snprintf(folder, sizeof folder, "%s/kintsugi/icons", share) >= (int)sizeof folder) return NULL;
-    if (!realpath(folder, real_folder) || !realpath(path, real)) return NULL;
-    size_t n = strlen(real_folder);
-    if (strncmp(real, real_folder, n) != 0 || real[n] != '/' || !(ends_with(real, ".svg") || ends_with(real, ".png"))) return NULL;
-    return must(strdup(real));
-}
-
-// Exec="PROGRAMA" run ...: lo que escribe kintsugictl; otra cosa no es suya.
-static char* exec_program(const char* exec) {
-    if (!exec || exec[0] != '"') return NULL;
-    size_t n = strcspn(exec + 1, "\"\\%");
-    return n > 0 && strncmp(exec + 1 + n, "\" run ", 6) == 0 ? must(strndup(exec + 1, n)) : NULL;
-}
-
-static int by_title(const void* a, const void* b) {
-    const Installed *x = a, *y = b;
-    int order = strcasecmp(x->title, y->title);
-    return order ? order : strcmp(x->name, y->name);
-}
-
-Installed* installed_list(size_t* count) {
-    Installed* list = NULL;
-    *count = 0;
-    char share[PATH_MAX - 32], dir[PATH_MAX];
-    share_dir(share, sizeof share);
-    snprintf(dir, sizeof dir, "%s/applications", share);
-    DIR* d = opendir(dir);
-    if (!d) return NULL;
-    for (struct dirent* e; (e = readdir(d));) {
-        size_t len = strlen(e->d_name);
-        if (len <= 17 || strncmp(e->d_name, "kintsugi-", 9) != 0 || !ends_with(e->d_name, ".desktop")) continue;
-        char* name = must(strndup(e->d_name + 9, len - 17));
-        bool plain = name[strspn(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")] == '\0';
-        char* path = NULL;
-        if (asprintf(&path, "%s/%s", dir, e->d_name) < 0) must(NULL);
-        Buf text = { 0 };
-        bool read = plain && read_file(path, &text);
-        free(path);
-        char *exec = read ? field(text.data, "Exec") : NULL, *program = exec_program(exec);
-        if (program) {
-            char *title = field(text.data, "Name"), *icon = field(text.data, "Icon");
-            if (!title || !*title) { free(title); title = must(strdup(name)); }
-            list = must(realloc(list, (*count + 1) * sizeof *list));
-            list[(*count)++] = (Installed){ name, title, icon_file(share, icon) };
-            free(icon);
-            free(program);
-        } else {
-            free(name);
-        }
-        free(exec);
-        buf_free(&text);
-    }
-    closedir(d);
-    if (*count) qsort(list, *count, sizeof *list, by_title);
-    return list;
-}
-
-void installed_free(Installed* list, size_t count) {
-    for (size_t i = 0; i < count; i++) {
-        free(list[i].name);
-        free(list[i].title);
-        free(list[i].icon);
-    }
-    free(list);
-}
-
-// Las que se han abierto: una por archivo, y no se quitan.
-typedef struct Opened { struct Opened* next; Program program; } Opened;
-static Opened* opened;
-static pthread_mutex_t opened_lock = PTHREAD_MUTEX_INITIALIZER;
-
-Program* installed_program(const char* name) {
-    char share[PATH_MAX - 32], real[PATH_MAX], folder[PATH_MAX];
-    share_dir(share, sizeof share);
-    const char* bases[] = { share, "/usr/local/share" };
-    for (size_t i = 0; i < 2; i++) {
-        char *path = NULL, *files = NULL, *file = NULL;
-        Buf main_file = { 0 };
-        if (asprintf(&path, "%s/kintsugi/apps/%s/main", bases[i], name) < 0 ||
-            asprintf(&files, "%s/kintsugi/apps/%s/files", bases[i], name) < 0) must(NULL);
-        bool there = read_file(path, &main_file) && main_file.len > 0;
-        if (there && asprintf(&file, "%s/%s", files, main_file.data) < 0) must(NULL);
-        there = there && realpath(file, real) && realpath(files, folder) && ends_with(real, ".pz") &&
-                strncmp(real, folder, strlen(folder)) == 0 && real[strlen(folder)] == '/';
-        free(path);
-        free(files);
-        free(file);
-        buf_free(&main_file);
-        if (!there) continue;
-        pthread_mutex_lock(&opened_lock);
-        Opened* o = opened;
-        while (o && (strcmp(o->program.file, real) != 0 || strcmp(o->program.name, name) != 0)) o = o->next;
-        if (!o) {
-            o = must(calloc(1, sizeof *o));
-            program_set(&o->program, real);
-            free(o->program.name);
-            free(o->program.url);
-            o->program.name = must(strdup(name));
-            if (asprintf(&o->program.url, "/_app/%s", name) < 0) must(NULL);
-            o->next = opened;
-            opened = o;
-        }
-        pthread_mutex_unlock(&opened_lock);
-        return &o->program;
-    }
-    return NULL;
 }
