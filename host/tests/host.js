@@ -16,6 +16,7 @@ const put = (path, text, options) => { mkdirSync(join(work, path, ".."), { recur
 mkdirSync(join(work, "run"), { mode: 0o700 });
 put("apps/hello.pz", 'console.log("hi");\n');
 put("apps/broken.pz", "var = ;\n");
+put("apps/project.pz", '!# icon "./x.svg"\n');
 put("apps/files.pz", '!# import "fs"\nconsole.log(fs.dir());\n');
 put("apps/data.txt", "data");
 put("apps/.hidden", "secret");
@@ -64,6 +65,7 @@ try {
     check(enter.status === 303 && enter.headers.get("location") === "/hello" && /HttpOnly; SameSite=Strict/.test(enter.headers.get("set-cookie")), "the key gives the cookie and a clean address");
     check(await status("/hello") === 200 && await status("/hello/_app.kbc") === 200, "a program has its short address");
     check((await get("/hello/data.txt")).body === "data", "the files next to it");
+    check((await get("/hello")).body.includes('<link rel="icon" href="/hello/_icon">') && (await get("/hello/_icon")).body.startsWith("<svg"), "the icon of its project.pz");
     check(await status("/broken") === 500, "a program with errors says so");
     const place = await get("/files");
     check(place.status === 500 && /files\.pz:1: .*fs.* does not exist in the browser/.test(place.body), `a module that the browser lacks is an error with its line: ${place.body.slice(-300)}`);

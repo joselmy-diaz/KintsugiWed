@@ -4,14 +4,17 @@
 //   main.c      opciones, arranque y fin
 //   util.c      textos que crecen, escapes, archivos y procesos
 //   sessions.c  quién entra: el enlace, las sesiones y /_control
+//   order.c     `web link` y `web user`
 //   account.c   entrar con nombre y contraseña (/_login y /_account)
 //   http.c      leer peticiones y contestar
 //   pages.c     las páginas y sus archivos
+//   export.c    una app como carpeta de archivos (--export)
 //   apps.c      los programas dados y las apps instaladas
 //   modules.c   los módulos de los programas, que corren aquí (modules/README.md)
 //   parts.c     bajar el código de las páginas, si no está instalado
 //   worker.c    un programa de Kintsugi que contesta por líneas
 //   site.c      una página web escrita en Kintsugi (--site, site/README.md)
+//   reload.c    cargar otra vez la página al guardar un .pz
 #ifndef KINTSUGI_WEB_HOST_H
 #define KINTSUGI_WEB_HOST_H
 
@@ -99,6 +102,8 @@ void request_free(Request* r);
 bool send_all(int fd, const void* data, size_t len);
 /** `headers`: líneas enteras de más (ganan a las de siempre), o "". `csp`: NULL, la normal. */
 void respond(int fd, const Request* r, int status, const char* type, const char* csp, const char* headers, const void* body, size_t len);
+/** La cabecera de una respuesta que se queda abierta: acaba al cerrar. */
+bool respond_open(int fd, const char* type);
 bool respond_file(int fd, const Request* r, const char* path, const char* csp, const char* headers);
 const char* request_header(const Request* r, const char* name);   // o NULL
 bool headers_have(const char* headers, const char* name);
@@ -122,6 +127,8 @@ const Program* programs_at(size_t i);       // por nombre
 Program* programs_find(const char* name);
 bool programs_compile(Program* p, Buf* error);
 bool programs_code(Program* p, bool map, Buf* out);
+/** El icono de su proyecto (project.pz: !# icon), o NULL. Hay que liberarlo. */
+char* programs_icon(const Program* p);
 /** Las del menú de aplicaciones, por título. */
 Installed* installed_list(size_t* count);
 void installed_free(Installed* list, size_t count);
@@ -136,6 +143,8 @@ bool programs_tool(char* const* argv, Buf* said);
 bool parts_from(const char* url);
 /** Que esté esa parte ("vm", "trama"...): la baja si falta. */
 bool parts_need(const char* part);
+/** Deja en la carpeta temporal uno de los programas que van dentro (get.pz o user.pz). */
+bool parts_program(const char* name, char* path, size_t size);
 
 // ---- worker.c
 
@@ -161,6 +170,8 @@ void worker_kill(Worker* w);
 bool modules_find(const Program* p, Buf* out);
 /** {"nombre":"dirección"...} para la página. */
 void modules_json(const Program* p, const Buf* found, Buf* out);
+/** Sus nombres, con comas. */
+void modules_names(const Buf* found, Buf* out);
 /** Por qué no se pueden dar a cualquiera (un sitio público), o NULL. Hay que liberarlo. */
 char* modules_unsafe(const Buf* found);
 /** Lo que falta para poder usarlos (HTML), o nada. `computer`: si la sesión puede usar los que no tienen límites. */
@@ -176,9 +187,10 @@ bool programs_modules(Program* p, Buf* out);   // una copia de p->modules (apps.
  *  servidor usaría la sesión: en una caja, sin permisos. */
 #define BOXED "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:"
 typedef struct { int status; const char *title, *lang, *description, *head, *headers; bool icon; } Look;   // NULL: lo de siempre
+void page_html(Buf* b, const Look* look, const char* body);
 void page_with(int fd, const Request* r, const Look* look, const char* body);
-/** La página de un programa ya compilado. args y themes: JSON, o NULL. */
-void program_with(int fd, const Request* r, const Look* look, Program* p, const char* args, const char* themes, const Session* s);
+/** La página de un programa ya compilado. args y themes: JSON, o NULL; more: HTML de más, o NULL. */
+void program_with(int fd, const Request* r, const Look* look, Program* p, const char* args, const char* themes, const char* more, const Session* s);
 /** El archivo de `dir` que se puede dar (sin salir de ella ni los ocultos). false si no hay. */
 bool file_from(int fd, const Request* r, const char* dir, const char* path, const char* csp, const char* headers);
 void pages_answer(int fd, Request* r);
@@ -195,14 +207,36 @@ void site_answer(int fd, Request* r, const Session* session);
 /** ¿`address` es http(s)://NAME...? En `rest`, lo que sigue. */
 bool same_site(const char* address, const char* name, const char** rest);
 
-void host_clean(void);   // main.c: borra lo temporal
+void host_work(void);    // main.c: crea la carpeta de lo temporal (host.work)
+void host_clean(void);   // y la borra
+
+// ---- reload.c
+
+/** ¿Se vuelven a cargar las páginas al cambiar sus archivos? En un sitio público, solo con --reload. */
+bool reload_on(void);
+int64_t reload_clock(void);     // ahora, para `since`: antes de leer los archivos
+/** Lo que lleva la página para enterarse (nada, si no se vuelve a cargar). `address` es quien llama a reload_answer. */
+void reload_script(Buf* b, const char* address, int64_t since);
+/** Deja la petición abierta hasta que cambie un archivo de `program`, de `site` (pueden ser NULL) o de `more`
+ *  (hasta NULL) después de su `since`. `then`: antes de decírselo a la página. */
+void reload_answer(int fd, const Request* r, const char* program, const char* site, const char* const* more, void (*then)(int64_t since));
+
+// ---- export.c
+
+/** Deja la app en la carpeta `to`; `with`: archivos y carpetas suyos de más. Da el código de salida. */
+int export_app(Program* p, const char* to, const char* const* with, size_t with_count);
+
+// ---- order.c
+
+int order_link(int argc, char** argv);
+int order_user(int argc, char** argv);
 
 /** Lo que se eligió al arrancar; no cambia. */
 typedef struct {
     const char* kintsugictl;
     char web[PATH_MAX];         // la carpeta con el código de las páginas
     char work[PATH_MAX];        // lo temporal, solo de este usuario
-    bool apps, site, computer;
+    bool apps, site, computer, reload;
     int port;
 } Host;
 extern Host host;

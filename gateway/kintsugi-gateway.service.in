@@ -23,7 +23,7 @@ StartLimitBurst=4
 [Service]
 Type=simple
 User=@KINTSUGI_GATEWAY_USER@
-ExecStart=@CMAKE_INSTALL_PREFIX@/bin/kintsugi-gateway --listen *:7443 --cert /etc/kintsugi/gateway/cert.pem --key /etc/kintsugi/gateway/key.pem
+ExecStart=@CMAKE_INSTALL_PREFIX@/@KINTSUGI_PLUGINS_DIR@/kintsugi-gateway/kintsugi-gateway --listen *:7443 --cert /etc/kintsugi/gateway/cert.pem --key /etc/kintsugi/gateway/key.pem
 Restart=on-failure
 RestartSec=2
 TimeoutStopSec=10

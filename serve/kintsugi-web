@@ -1,9 +1,9 @@
 #!/bin/sh
-# El servidor en Kintsugi con las mismas opciones que el de C. KINTSUGI: el kintsugictl que lo ejecuta.
+# El servidor en Kintsugi con las mismas opciones que el de C. KINTSUGI_CLI: el kintsugictl que lo ejecuta.
 # Arranca de main.kbc, lo ya compilado; si algo es más nuevo se compila otra vez, y si aquí
 # no se puede escribir se ejecuta main.pz, que tarda unos 25 ms más.
 here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
-tool=${KINTSUGI:-kintsugictl}
+tool=${KINTSUGI_CLI:-kintsugictl}
 run=$here/main.kbc
 for file in "$here/main.pz" "$here"/lib/*.pz "$(command -v "$tool")"; do
     [ "$run" -nt "$file" ] || { run=; break; }

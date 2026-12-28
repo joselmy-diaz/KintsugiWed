@@ -73,6 +73,16 @@ void modules_json(const Program* p, const Buf* found, Buf* out) {
     buf_text(out, "}");
 }
 
+void modules_names(const Buf* found, Buf* out) {
+    Line line;
+    const char* at = found->data;
+    while (next_line(&at, &line)) {
+        if (!is(&line, "module")) continue;
+        if (out->len) buf_text(out, ", ");
+        buf_add(out, line.value, line.len);
+    }
+}
+
 // 'ruta' para la shell.
 static void shell_quoted(Buf* html, const Line* path) {
     Buf quoted = { 0 };

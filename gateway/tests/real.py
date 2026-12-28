@@ -13,6 +13,7 @@ from gateway import GATEWAY, Client, certificate, check, main, running, start, u
 CTL = os.path.abspath(sys.argv[3])
 PLACE = os.path.dirname(CTL)
 KINTSUGID, INSTALLER = os.path.join(PLACE, "kit/vm/kintsugid"), os.path.join(PLACE, "kit/vm/kintsugi-installer")
+PLUGINS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(GATEWAY))), "plugins")   # la orden gateway
 INSIDE = "GATEWAY_INSIDE"
 HOST = "192.0.2.1"
 UNSHARE = ["unshare", "--map-root-user", "--map-auto", "--net"]
@@ -38,7 +39,7 @@ class Computer:
     def __init__(self, work):
         self.work, self.data, self.root = work, os.path.join(work, "data"), os.path.join(work, "data", "root")
         # Con su socket: sin decirlo, kintsugictl hablaría con el demonio del sistema.
-        self.env = dict(os.environ, KINTSUGI_DATA=self.data, KINTSUGI_SOCKET=os.path.join(self.data, "kintsugi.sock"), KINTSUGI_INSTALLER=INSTALLER, NO_COLOR="1",
+        self.env = dict(os.environ, KINTSUGI_DATA=self.data, KINTSUGI_SOCKET=os.path.join(self.data, "kintsugi.sock"), KINTSUGI_INSTALLER=INSTALLER, NO_COLOR="1", KINTSUGI_PLUGIN_PATH=PLUGINS,
                         XDG_CONFIG_HOME=os.path.join(work, "here"), XDG_CACHE_HOME=os.path.join(work, "cache"))
         for name in ("KINTSUGI_REMOTE", "KINTSUGI_REMOTE_TOKEN", "KINTSUGI_REMOTE_CA"):
             self.env.pop(name, None)
@@ -216,7 +217,7 @@ def renewals(computer, port, log):
     guest.ctl("remote", "connect", place, "--name", "far", input=re.search(r"\b(\w{4}-\w{4}-\w{4}-\w{4})\b", out)[1] + "\n")
     before = read(cert)
     code, out = guest.ctl("remote", "renew", "far")
-    check(code == 1 and "admin" in out and "gateway renew" in out and read(cert) == before, f"without the permission, no: {out}")
+    check(code == 1 and "admin" in out and "with its gateway" in out and read(cert) == before, f"without the permission, no: {out}")
     code, out = computer.ctl("gateway", "renew", "--new-key", "--yes")
     check(code == 0 and "pair again" in out and read(key) != same, f"--new-key: {out}")
     check(until(lambda: works()[0] == 1), "another key is another computer")

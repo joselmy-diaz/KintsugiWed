@@ -243,6 +243,14 @@ export function mountDom(container, view, options = {}) {
         if (next) next.el = top?.parentNode === root ? top : root.firstElementChild;
         shown = next;
     };
+    // <scroll stick="bottom">: sigue al final mientras la persona no suba (tramaUp).
+    const stick = () => {
+        for (const el of root.querySelectorAll("[data-stick]")) if (!el.tramaUp) el.scrollTop = el.scrollHeight;
+    };
+    on(root, "scroll", ({ target: el }) => {
+        if (el.dataset?.stick) el.tramaUp = el.scrollHeight - el.clientHeight - el.scrollTop > 1.5;
+    }, { capture: true, passive: true });
+    on(root, "load", stick, { capture: true });   // una imagen que llega alarga lo de dentro
     const apply = () => {
         const focused = root.contains(document.activeElement) ? document.activeElement : null;
         motion.before(gestures.busy);
@@ -252,6 +260,7 @@ export function mountDom(container, view, options = {}) {
         motion.after(gestures.busy);
         // Mover un elemento en el DOM le quita el foco.
         if (focused?.isConnected && document.activeElement !== focused) focused.focus();
+        stick();
         keys.update();
         drawCanvases(root, view);
         for (const video of root.querySelectorAll("video[data-autoplay]")) {
@@ -296,6 +305,25 @@ export function mountDom(container, view, options = {}) {
     };
     const pointer = (e, name) => { const nodes = targets(e.target, name, null); if (nodes.length) send(name, nodes); };
 
+    // onmousedown, onmouseup y onmousemove, de cualquier botón, con el sitio en la vista.
+    // Lo que se pulsó sigue recibiendo move y up aunque el ratón salga de él.
+    const BUTTONS = ["left", "middle", "right"];
+    let held = [], lastPlace = "";
+    const placeFields = (e) => {
+        const box = root.getBoundingClientRect();
+        return { x: Math.round(e.clientX - box.left), y: Math.round(e.clientY - box.top), ctrl: e.ctrlKey, shift: e.shiftKey, alt: e.altKey };
+    };
+    const mouseEvent = (e, name, button) => {
+        const nodes = root.contains(e.target) ? targets(e.target, name, null) : [];
+        for (const el of held) {
+            if (el.isConnected && !el.contains(e.target) && el.matches(`[data-ev~="${name}"]`)) nodes.push(el.getAttribute("data-n"));
+        }
+        // El derecho y el central, solo a quien también tiene onmousemove (como Trama).
+        const all = name === "onmousemove" || button === "left" ? nodes
+            : nodes.filter((n) => root.querySelector(`[data-n="${n}"]`)?.matches('[data-ev~="onmousemove"]'));
+        if (all.length) send(name, all, { ...placeFields(e), button });
+    };
+
     on(root, "click", (e) => {
         closeMenu();
         const link = e.target.closest?.("a[href]");
@@ -310,8 +338,22 @@ export function mountDom(container, view, options = {}) {
     on(root, "submit", (e) => {
         if (e.submitter?.matches('[data-ev~="onClick"]') || e.target.querySelector('[data-ev~="onSubmit"]')) e.preventDefault();
     });
-    on(root, "pointerdown", (e) => { if (e.button === 0) pointer(e, "onmousedown"); });
-    on(root, "pointerup", (e) => { if (e.button === 0) pointer(e, "onmouseup"); });
+    on(root, "pointerdown", (e) => {
+        if (!BUTTONS[e.button]) return;
+        held = [...root.querySelectorAll('[data-ev~="onmouseup"],[data-ev~="onmousemove"]')].filter((el) => el.contains(e.target));
+        mouseEvent(e, "onmousedown", BUTTONS[e.button]);
+    });
+    on(document, "pointerup", (e) => {
+        if (BUTTONS[e.button]) mouseEvent(e, "onmouseup", BUTTONS[e.button]);
+        if (!e.buttons) held = [];
+    });
+    on(document, "pointercancel", () => { held = []; });
+    on(document, "pointermove", (e) => {
+        const place = `${e.clientX},${e.clientY}`;
+        if (place === lastPlace) return;
+        lastPlace = place;
+        mouseEvent(e, "onmousemove", e.buttons & 1 ? "left" : e.buttons & 4 ? "middle" : e.buttons & 2 ? "right" : "");
+    });
     on(root, "mouseover", (e) => {
         const nodes = targets(e.target, "onhover", e.relatedTarget);
         if (nodes.length) send("onhover", nodes);
@@ -336,7 +378,7 @@ export function mountDom(container, view, options = {}) {
             const at = root.contains(target) ? target : document.elementFromPoint(clientX, clientY);
             const nodes = root.contains(at) ? targets(at, "onwheel", null) : [], turned = wheel;
             wheel = { dx: 0, dy: 0 };
-            if (nodes.length) send("onwheel", nodes, turned);
+            if (nodes.length) send("onwheel", nodes, { ...turned, ...placeFields(lastEvent) });
             view.flushNow?.();   // en este mismo fotograma
         });
     }, { passive: true });
@@ -401,6 +443,7 @@ export function mountDom(container, view, options = {}) {
         let timer = 0;
         observer = new ResizeObserver(() => {
             view.resize(Math.round(root.clientWidth));
+            stick();
             drawCanvases(root, view);
             clearTimeout(timer);
             timer = setTimeout(() => send("resize", []), 150);
@@ -418,6 +461,13 @@ export function mountDom(container, view, options = {}) {
     view.resize(Math.round(root.clientWidth));
     return {
         update: apply,
+        /** trama.scroll: el <scroll> de ese id, a "top", "bottom" o esos píxeles. */
+        scroll: (id, to) => {
+            const el = root.querySelector(`.s[data-key="${CSS.escape(id)}"]`);
+            if (!el) return;
+            el.scrollTop = to === "top" ? 0 : to === "bottom" ? el.scrollHeight : to;
+            if (el.dataset.stick) el.tramaUp = el.scrollHeight - el.clientHeight - el.scrollTop > 1.5;
+        },
         /** Los colores de alrededor, con el tema de ahora. */
         recolor: () => {
             const { background, color, colorScheme } = Object.assign(document.createElement("i"), { style: rootCss(view.theme) }).style;

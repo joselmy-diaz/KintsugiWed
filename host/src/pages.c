@@ -17,22 +17,26 @@ static const char STYLE[] =
     ".card i{display:grid;place-items:center;background:#2b323d;color:#e2b23a;font-style:normal}.card span{min-width:0;overflow-wrap:anywhere}.card small{display:block;color:#98a2b3}\n"
     "pre{white-space:pre-wrap;color:#ff8a80}";
 
+void page_html(Buf* b, const Look* look, const char* body) {
+    buf_printf(b, "<!doctype html>\n<html lang=\"%s\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>", look->lang ? look->lang : "en");
+    buf_html(b, look->title);
+    buf_text(b, "</title>\n<style>");
+    buf_text(b, STYLE);
+    buf_text(b, "</style>\n");
+    if (look->description && *look->description) {
+        buf_text(b, "<meta name=\"description\" content=\"");
+        buf_html(b, look->description);
+        buf_text(b, "\">\n");
+    }
+    if (look->icon) buf_text(b, "<link rel=\"icon\" href=\"/favicon.ico\">\n");
+    if (look->head) buf_text(b, look->head);
+    buf_text(b, body);
+    buf_text(b, "\n");
+}
+
 void page_with(int fd, const Request* r, const Look* look, const char* body) {
     Buf b = { 0 };
-    buf_printf(&b, "<!doctype html>\n<html lang=\"%s\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>", look->lang ? look->lang : "en");
-    buf_html(&b, look->title);
-    buf_text(&b, "</title>\n<style>");
-    buf_text(&b, STYLE);
-    buf_text(&b, "</style>\n");
-    if (look->description && *look->description) {
-        buf_text(&b, "<meta name=\"description\" content=\"");
-        buf_html(&b, look->description);
-        buf_text(&b, "\">\n");
-    }
-    if (look->icon) buf_text(&b, "<link rel=\"icon\" href=\"/favicon.ico\">\n");
-    if (look->head) buf_text(&b, look->head);
-    buf_text(&b, body);
-    buf_text(&b, "\n");
+    page_html(&b, look, body);
     respond(fd, r, look->status, TYPE_HTML, NULL, look->headers ? look->headers : "", b.data, b.len);
     buf_free(&b);
 }
@@ -70,7 +74,7 @@ static void version_of(const Program* p, char* out, size_t size) {
         snprintf(out, size, "%llx-%lx", (long long)s.st_mtim.tv_sec, s.st_mtim.tv_nsec);
 }
 
-void program_with(int fd, const Request* r, const Look* look, Program* p, const char* args, const char* themes, const Session* s) {
+void program_with(int fd, const Request* r, const Look* look, Program* p, const char* args, const char* themes, const char* more, const Session* s) {
     Buf b = { 0 }, modules = { 0 };
     programs_modules(p, &modules);
     modules_missing(&modules, s->apps, &b);
@@ -87,6 +91,7 @@ void program_with(int fd, const Request* r, const Look* look, Program* p, const 
         if (themes) { buf_text(&b, ",\"themes\":"); buf_text(&b, themes); }
         buf_text(&b, "});</script>");
     }
+    if (more) buf_text(&b, more);
     page_with(fd, r, &as, b.data);
     buf_free(&modules);
     buf_free(&b);
@@ -100,7 +105,7 @@ static void app_page(int fd, const Request* r, const Installed* app, const Sessi
     if (p && programs_compile(p, &error)) {
         char head[128];
         snprintf(head, sizeof head, "<link rel=\"icon\" href=\"/_icon/%s\">", app->name);
-        program_with(fd, r, &(Look){ .status = 200, .title = app->title, .head = app->icon ? head : NULL }, p, NULL, NULL, s);
+        program_with(fd, r, &(Look){ .status = 200, .title = app->title, .head = app->icon ? head : NULL }, p, NULL, NULL, NULL, s);
     } else {
         Buf b = { 0 };
         buf_text(&b, "<main><h1>");
@@ -123,6 +128,12 @@ static void program_part(int fd, const Request* r, Program* p, const char* rest)
         else missing(fd, r);
         buf_free(&code);
     }
+    else if (strcmp(rest, "/_reload") == 0 && strncmp(p->url, "/_app/", 6) != 0) reload_answer(fd, r, p->file, NULL, NULL, NULL);
+    else if (strcmp(rest, "/_icon") == 0) {
+        char* icon = programs_icon(p);
+        if (!icon || !respond_file(fd, r, icon, BOXED, "")) missing(fd, r);
+        free(icon);
+    }
     else {
         // Con la versión de ahora en su dirección (page.js), el navegador no vuelve a preguntar.
         char version[48];
@@ -133,17 +144,25 @@ static void program_part(int fd, const Request* r, Program* p, const char* rest)
 }
 
 static void program_page(int fd, const Request* r, Program* p, const Session* s) {
-    Buf b = { 0 }, error = { 0 };
+    Buf b = { 0 }, error = { 0 }, again = { 0 }, address = { 0 };
+    buf_printf(&address, "%s/_reload", p->url);
+    reload_script(&again, address.data, reload_clock());
+    buf_free(&address);
     if (programs_compile(p, &error)) {
-        program_with(fd, r, &(Look){ .status = 200, .title = p->name }, p, NULL, NULL, s);
+        char* icon = programs_icon(p);
+        if (icon) buf_printf(&b, "<link rel=\"icon\" href=\"%s/_icon\">", p->url);
+        program_with(fd, r, &(Look){ .status = 200, .title = p->name, .head = b.data }, p, NULL, NULL, again.data, s);
+        free(icon);
     } else {
         buf_text(&b, "<main><h1>");
         buf_html(&b, p->name);
         buf_text(&b, "</h1><pre>");
         buf_html(&b, error.data);
         buf_text(&b, "</pre></main>");
+        if (again.len) buf_text(&b, again.data);
         page(fd, r, 500, p->name, b.data);
     }
+    buf_free(&again);
     buf_free(&b);
     buf_free(&error);
 }

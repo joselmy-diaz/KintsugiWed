@@ -8,8 +8,8 @@ export default {
         const no = () => false, none = () => null;
         return {
             open: () => { vm.log("ERROR", "terminal.open: there is no terminal in a page"); return null; },
-            key: no, write: no, paste: no, resize: no, close: no,
-            screen: none, info: none,
+            key: no, mouse: no, write: no, paste: no, resize: no, close: no, move: no,
+            screen: none, info: none, adopt: none,
         };
     },
 };

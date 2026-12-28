@@ -12,8 +12,32 @@ import { changeRich, randomSource, repairTree, richTree, toNode } from "../rando
 const frame = () => new Promise((ok) => requestAnimationFrame(ok));
 const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
+// Ratón y teclado de verdad, por DevTools (run_dom.js): los eventos los da el
+// navegador, con lo que hace él solo (desplazar, mover el cursor).
+const asked = new Map();
+globalThis.devtoolsDone = (n) => { asked.get(n)?.(); asked.delete(n); };
+const input = (method, params) => new Promise((ok) => {
+    const n = asked.size ? Math.max(...asked.keys()) + 1 : 1;
+    asked.set(n, ok);
+    globalThis.devtools(JSON.stringify({ n, method: `Input.${method}`, params }));
+});
+const middle = (el) => { const b = el.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; };
+/** Gira la rueda sobre un elemento y espera a que lo de dentro se pare. */
+async function turnWheel(el, deltaY) {
+    await input("dispatchMouseEvent", { type: "mouseWheel", ...middle(el), deltaX: 0, deltaY });
+    for (let last = NaN, i = 0; i < 40 && last !== el.scrollTop; i++) { last = el.scrollTop; await pause(60); }
+}
+async function press(el) {
+    for (const type of ["mousePressed", "mouseReleased"]) await input("dispatchMouseEvent", { type, ...middle(el), button: "left", clickCount: 1 });
+    await frame();
+}
+async function key(name, code, modifiers = 0) {
+    for (const type of ["rawKeyDown", "keyUp"]) await input("dispatchKeyEvent", { type, key: name, code: name, windowsVirtualKeyCode: code, modifiers });
+    await pause(30);
+}
+
 /** Ejecuta /work/NOMBRE.pz.kbc en su propio elemento y espera a que se vea. */
-async function open(name) {
+async function open(name, ...args) {
     const mount = document.createElement("div");
     mount.style.cssText = "width:800px;height:600px;position:relative";
     document.body.append(mount);
@@ -21,7 +45,7 @@ async function open(name) {
     let view = null;
     const vm = new VM({
         plugins: { trama }, write: () => {}, log: (level, text) => logs.push(`[${level}] ${text}`),
-        host: { mount, page: null, onView: (v) => { view = v; } },
+        host: { mount, page: null, args, onView: (v) => { view = v; } },
     });
     vm.load(await (await fetch(`/work/${name}.pz.kbc`)).arrayBuffer());
     const running = vm.run();
@@ -115,6 +139,35 @@ const drawNow = () => check("a click and a key draw before the next frame", asyn
     expect(k.$("presses").textContent === "1", `after the key the page shows ${k.$("presses").textContent}, not 1`);
     expect(!k.logs.length, k.logs.join("; "));
     await k.close();
+});
+
+// onmousedown, onmousemove y onmouseup: el sitio, el botón y las teclas; lo que se pulsó los sigue recibiendo fuera.
+const mouseEvents = () => check("the mouse events say where and which button", async (expect) => {
+    const p = await open("mouse");
+    const area = p.$("area"), out = p.$("out"), box = area.getBoundingClientRect(), view = area.closest(".trama-root").getBoundingClientRect();
+    const x = Math.round(box.x - view.x), y = Math.round(box.y - view.y);
+    const fire = (el, type, dx, dy, more) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: view.x + x + dx, clientY: view.y + y + dy, ...more }));
+    fire(area, "pointermove", 5, 6, {});
+    fire(area, "pointermove", 5, 6, {});
+    fire(area, "pointerdown", 5, 6, { button: 2, buttons: 2, shiftKey: true });
+    fire(out, "pointermove", 1, 2, { button: -1, buttons: 2 });
+    fire(out, "pointerup", 1, 2, { button: 2, ctrlKey: true });
+    fire(out, "pointermove", 3, 3, {});
+    area.dispatchEvent(new WheelEvent("wheel", { deltaY: 100, bubbles: true, altKey: true, clientX: view.x + x + 7, clientY: view.y + y + 8 }));
+    // Sin onmousemove, solo el botón izquierdo.
+    const plain = p.$("plain");
+    fire(plain, "pointerdown", 9, 9, { button: 2, buttons: 2 });
+    fire(plain, "pointerup", 9, 9, { button: 2 });
+    fire(plain, "pointerdown", 9, 9, { button: 0, buttons: 1 });
+    fire(plain, "pointerup", 9, 9, { button: 0 });
+    await frame();
+    const want = [`onmousemove ${x + 5},${y + 6}  `, `onmousedown ${x + 5},${y + 6} right shift`, `onmousemove ${x + 1},${y + 2} right `,
+        `onmouseup ${x + 1},${y + 2} right ctrl`,
+        `onmousedown ${x + 9},${y + 9} left `, `onmouseup ${x + 9},${y + 9} left `, `onwheel ${x + 7},${y + 8} -1 alt`].join("|");
+    if (p.view.update()) p.view.onChange(p.view);
+    expect(p.$("said").textContent === want, `it said ${p.$("said").textContent}, not ${want}`);
+    expect(!p.logs.length, p.logs.join("; "));
+    await p.close();
 });
 
 const wheelFrame = () => check("the wheel draws in the same frame", async (expect) => {
@@ -213,6 +266,107 @@ function comparable(el) {
 /** Lo que muestra cada campo: el valor o si está marcado. */
 const fieldStates = (el) => [...el.querySelectorAll("input,textarea")].map((f) => (f.type === "checkbox" ? String(f.checked) : f.value));
 
+// ---------------------------------------------------------------- tamaños, desplazar y partir líneas
+
+const using = (name, args, f) => async (expect) => {
+    const p = await open(name, ...args);
+    if (!p.view) { expect(false, `the program did not open: ${p.logs.join("; ")}`); return; }
+    try { await f(p, expect); } finally { await p.close(); }
+};
+const near = (a, b) => Math.abs(a - b) <= 1;
+
+const scrollInRow = () => check("a <scroll> inside a row scrolls with the wheel and does not stretch it", async (expect) => {
+    for (const [kind, height] of [["row", 600], ["nested", null], ["inside", 600], ["limits", 160]]) {
+        await using("layout", [kind], async (p) => {
+            const s = p.$("s"), row = p.$("r");
+            expect(height !== null ? near(s.offsetHeight, height) : s.offsetHeight > 500 && s.offsetHeight < 600, `${kind}: the <scroll> is ${s.offsetHeight} px high`);
+            if (row) expect(row.offsetHeight < 600, `${kind}: the row is ${row.offsetHeight} px high`);
+            await turnWheel(s, 300);
+            expect(near(s.scrollTop, 300), `${kind}: the wheel left it at ${s.scrollTop}`);
+        })(expect);
+    }
+});
+
+const sameSizes = () => check("what is not a <scroll> or a field keeps the size of its content", async (expect) => {
+    const at = async (kind, f) => using("layout", [kind], (p) => f(p.$))(expect);
+    await at("auto", ($) => expect(near($("s").offsetHeight, 200) && near($("r").offsetHeight, 200), `auto: ${$("s").offsetHeight} in ${$("r").offsetHeight}`));
+    await at("cells", ($) => expect(near($("s").offsetHeight, 200), `cells: ${$("s").offsetHeight}`));
+    await at("content", ($) => expect($("b").getBoundingClientRect().top >= $("a").getBoundingClientRect().bottom - 1 && $("a").offsetHeight > 1000, "content: the text is over the column"));
+    await at("wide", ($) => expect($("b").offsetWidth === 700 && $("a").offsetWidth === 100, `wide: ${$("a").offsetWidth} and ${$("b").offsetWidth}`));
+});
+
+const minZero = () => check("min-w-0 and min-h-0 let a box be smaller than its content", async (expect) => {
+    const at = async (kind, f) => using("layout", [kind], (p) => f(p.$))(expect);
+    await at("zero", ($) => expect($("a").offsetWidth === 400 && $("b").offsetWidth === 400, `min-w-0: ${$("a").offsetWidth} and ${$("b").offsetWidth}`));
+    await at("low", ($) => expect($("a").offsetHeight === 570 && $("b").offsetHeight === 30, `min-h-0: ${$("a").offsetHeight} and ${$("b").offsetHeight}`));
+});
+
+const fieldWidths = () => check("fields share the width of their row", async (expect) => {
+    const at = async (kind, f) => using("layout", [kind], (p) => f(p.$))(expect);
+    await at("fields", ($) => {
+        expect($("a").offsetWidth === 216 && $("b").offsetWidth === 216 && $("r").scrollWidth === 448, `${$("a").offsetWidth}, ${$("b").offsetWidth}, ${$("r").scrollWidth}`);
+        expect($("x").offsetWidth === 216 && $("y").offsetWidth === 216, `the fields are ${$("x").offsetWidth} and ${$("y").offsetWidth}`);
+    });
+    await at("narrow", ($) => {
+        expect($("x").offsetWidth === 100 && $("y").offsetWidth === 800, `max-w: ${$("x").offsetWidth}, ${$("y").offsetWidth}`);
+        expect($("z").offsetWidth > 100, `in a w-auto column a field is ${$("z").offsetWidth} px wide`);
+    });
+});
+
+const programScroll = () => check("trama.scroll moves a <scroll>, also to what the same event added", using("scrolls", [], async (p, expect) => {
+    const s = p.$("plain"), end = () => s.scrollHeight - s.clientHeight;
+    expect(s.scrollTop === 50, `asked before the window: ${s.scrollTop}`);
+    await press(p.$("px"));
+    expect(s.scrollTop === 120, `120 px: ${s.scrollTop}`);
+    const before = end();
+    await press(p.$("add_down"));
+    expect(end() > before && near(s.scrollTop, end()), `bottom: ${s.scrollTop} of ${end()}`);
+    await press(p.$("top"));
+    expect(s.scrollTop === 0, `top: ${s.scrollTop}`);
+    expect(p.logs.length === 0, p.logs.join("; "));
+    await press(p.$("none"));
+    await press(p.$("wrong"));
+    expect(p.logs.join("; ") === '[ERROR] trama.scroll: there is no <scroll> with id "nobody"; [ERROR] trama.scroll: usage: trama.scroll("id", "top" | "bottom" | pixels)', p.logs.join("; "));
+}));
+
+const stickBottom = () => check('stick="bottom" follows what is added unless the person scrolled up', using("scrolls", [], async (p, expect) => {
+    const s = p.$("chat"), end = () => s.scrollHeight - s.clientHeight;
+    expect(end() > 100 && near(s.scrollTop, end()), `it opens at ${s.scrollTop} of ${end()}`);
+    await press(p.$("add"));
+    expect(near(s.scrollTop, end()), `after adding: ${s.scrollTop} of ${end()}`);
+    await turnWheel(s, -200);
+    const read = s.scrollTop;
+    expect(read < end() - 100, `the wheel left it at ${read} of ${end()}`);
+    await press(p.$("add"));
+    await pause(50);
+    expect(s.scrollTop === read, `it jumped from ${read} to ${s.scrollTop} while reading`);
+    await turnWheel(s, 2000);
+    await press(p.$("add"));
+    expect(near(s.scrollTop, end()), `back at the end: ${s.scrollTop} of ${end()}`);
+    p.root.parentElement.style.height = "400px";   // la ventana encoge
+    p.root.style.height = "400px";
+    await pause(100);
+    expect(near(s.scrollTop, end()), `smaller window: ${s.scrollTop} of ${end()}`);
+}));
+
+const wrapLines = () => check("<textarea> wraps long lines; with colors or wrap=false it does not", using("wrap", [], async (p, expect) => {
+    for (const [id, wraps] of [["note", true], ["off", false], ["code", false], ["both", true]]) {
+        const el = p.$(id);
+        expect((el.scrollWidth <= el.clientWidth) === wraps, `${id}: ${el.scrollWidth} px of text in ${el.clientWidth}`);
+    }
+    const note = p.$("note");
+    await turnWheel(note, 60);
+    expect(note.scrollTop > 0, "the wheel does not move it");
+    note.scrollTop = 0;
+    await press(note);
+    await key("Home", 36, 2);
+    await key("ArrowDown", 40);
+    const down = note.selectionStart;
+    expect(down > 0 && down < 80, `the arrow went to ${down}: not the next line on screen`);
+    await key("End", 35);
+    expect(note.selectionStart > down && note.selectionStart < 160, `End went to ${note.selectionStart}`);
+}));
+
 // Tras cada cambio al azar, el DOM parcheado es el que saldría de dibujar de cero.
 const randomDom = (seconds) => check("random changes: the patched DOM is the one drawn from scratch", async (expect) => {
     const started = performance.now();
@@ -268,7 +422,7 @@ const randomDom = (seconds) => check("random changes: the patched DOM is the one
 
 export async function run(seconds = 8) {
     const results = [];
-    for (const test of [drawNow, hiddenFrames, shiftedRows, wheelFrame, wheelGone, fields, foreign, keysCost]) results.push(await test());
+    for (const test of [drawNow, hiddenFrames, shiftedRows, mouseEvents, wheelFrame, wheelGone, fields, foreign, keysCost, scrollInRow, sameSizes, minZero, fieldWidths, programScroll, stickBottom, wrapLines]) results.push(await test());
     results.push(await randomDom(seconds));
     return results;
 }

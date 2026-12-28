@@ -1,0 +1,15 @@
+!# import "trama"
+!# import "console"
+// wrap y stick: dónde valen y qué valores (los errores, iguales en la ventana y en la web).
+var t = "";
+function show(name, view) { console.log(name, trama.check(view)); }
+show("wrap", () => <ui><textarea wrap bind={t}/><textarea wrap="false" bind={t}/></ui>);
+show("stick", () => <ui><scroll stick="bottom"/><scroll stick="none"/></ui>);
+show("wrap=yes", () => <ui><textarea wrap="yes" bind={t}/></ui>);
+show("stick=top", () => <ui><scroll stick="top"/></ui>);
+show("stick in a column", () => <ui><column stick="bottom"/></ui>);
+show("wrap in an input", () => <ui><input wrap bind={t}/></ui>);
+show("md:stick", () => <ui><scroll md:stick="bottom"/></ui>);
+show("md:wrap", () => <ui><textarea md:wrap="true" bind={t}/></ui>);
+console.log(trama.scroll("x", "top"), trama.scroll("x", 0), trama.scroll("x", 12.5));
+console.log(trama.scroll("x"), trama.scroll("x", "middle"), trama.scroll("x", -1), trama.scroll("", "top"), trama.scroll(3, "top"), trama.scroll("x", null));

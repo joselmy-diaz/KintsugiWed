@@ -2,7 +2,7 @@
 // archivo desde el equipo de quien mira. El módulo (folder.pz) corre donde está
 // kintsugi-web; esto, en el navegador.
 //   kintsugictl module allow modules/example/folder.pz
-//   kintsugi-web modules/example/files.pz --open
+//   kintsugictl web modules/example/files.pz --open
 !# import "trama"
 !# import "pick"
 !# connect "./folder.pz" in folder

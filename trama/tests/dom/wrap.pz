@@ -1,0 +1,16 @@
+!# import "trama"
+// <textarea>: parte las líneas largas, salvo con wrap="false" o con colors (run_dom.js).
+var note = "";
+var i = 0;
+while (i < 60) { note += "word" + i + " "; i += 1; }
+var code = note;
+var painted = note;
+function App() {
+    return <ui>
+        <textarea id="note" w-80 h-24 bind={note}/>
+        <textarea id="off" w-80 h-24 wrap="false" bind={code}/>
+        <textarea id="code" w-80 h-24 colors={painted} bind={code}/>
+        <textarea id="both" w-80 h-24 colors={painted} wrap bind={code}/>
+    </ui>;
+}
+await trama.window(App, {title: "wrap"});

@@ -30,7 +30,7 @@ mano, `KINTSUGI_DIR`), con los plugins `trama`, `karakuri`, `http` y `process`:
 ## Hacer una página web
 
 ```sh
-kintsugi-web --site site/example/site.pz --open   # site/README.md
+kintsugictl web --site site/example/site.pz --open   # site/README.md
 ```
 
 ## Ver un `.pz` en el navegador
@@ -38,8 +38,8 @@ kintsugi-web --site site/example/site.pz --open   # site/README.md
 El servidor es [`host/`](host/README.md), un programa en C; no hace falta Node:
 
 ```sh
-kintsugi-web app.pz carpeta/ --open      # http://127.0.0.1:8090/app
-kintsugi-web carpeta/ --apps             # y las apps instaladas (host/README.md)
+kintsugictl web app.pz carpeta/ --open      # http://127.0.0.1:8090/app
+kintsugictl web carpeta/ --apps             # y las apps instaladas (host/README.md)
 ```
 
 Compila los programas al abrir la página (recargar enseña los cambios). La

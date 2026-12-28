@@ -1,5 +1,6 @@
 // Texto con secuencias de la terminal (Trama/src/ansi.c): <text ansi> con
-// sus colores SGR. Lo demás (mover el cursor, títulos...) se salta.
+// sus colores y estilos SGR, y el cursor del plugin terminal (ESC[?8801;Nh y
+// ESC[?8801l alrededor de su carácter). Lo demás (mover el cursor, títulos...) se salta.
 
 import { adjust } from "./theme.js";
 
@@ -23,13 +24,21 @@ function indexColor(theme, index) {
     return [gray, gray, gray, 255];
 }
 
-/** Aplica los números de un SGR ("1;31") a {color, background, inverse}. */
+const STYLES = { bold: false, dim: false, italic: false, underline: false, inverse: false, strike: false };
+// Lo que pone y lo que quita cada número.
+const SET = { 1: "bold", 2: "dim", 3: "italic", 7: "inverse", 9: "strike", 21: "underline" };
+const UNSET = { 22: ["bold", "dim"], 23: ["italic"], 24: ["underline"], 27: ["inverse"], 29: ["strike"] };
+
+/** Aplica los números de un SGR ("1;31") a {color, background, bold...}. */
 function applySgr(theme, state, text) {
-    const n = text.split(/[;:]/).map((x) => Number(x) || 0);
-    for (let i = 0; i < n.length; i++) {
-        const c = n[i];
-        if (c === 0) { state.color = state.background = null; state.inverse = false; }
-        else if (c === 7 || c === 27) state.inverse = c === 7;
+    // Con «:» van los detalles del anterior (4:3, 38:2::R:G:B): [[4, 3], [38, 2, 0, R, G, B]].
+    const list = text.split(";").map((x) => x.split(":").map((n) => Number(n) || 0));
+    for (let i = 0; i < list.length; i++) {
+        const c = list[i][0], details = list[i].slice(1);
+        if (c === 0) Object.assign(state, STYLES, { color: null, background: null });
+        else if (c === 4) state.underline = !details.length || details[0] !== 0;
+        else if (SET[c]) state[SET[c]] = true;
+        else if (UNSET[c]) for (const name of UNSET[c]) state[name] = false;
         else if (c >= 30 && c <= 37) state.color = indexColor(theme, c - 30);
         else if (c >= 90 && c <= 97) state.color = indexColor(theme, c - 82);
         else if (c >= 40 && c <= 47) state.background = indexColor(theme, c - 40);
@@ -37,12 +46,14 @@ function applySgr(theme, state, text) {
         else if (c === 39) state.color = null;
         else if (c === 49) state.background = null;
         else if (c === 38 || c === 48 || c === 58) {
+            const n = details.length ? details : list.slice(i + 1, i + 5).map((x) => x[0]);
+            const at = details.length >= 5 ? 2 : 1;   // 38:2:ESPACIO:R:G:B
             let color;
-            if (n[i + 1] === 5 && i + 2 < n.length) { color = indexColor(theme, n[i + 2] & 255); i += 2; }
-            else if (n[i + 1] === 2 && i + 4 < n.length) {
-                color = [...n.slice(i + 2, i + 5).map((x) => Math.min(255, x)), 255];
-                i += 4;
-            } else return;   // incompleta: el resto no se entiende
+            if (n[0] === 5 && n.length >= 2) color = indexColor(theme, n[1] & 255);
+            else if (n[0] === 2 && n.length >= at + 3) color = [...n.slice(at, at + 3).map((x) => Math.min(255, x)), 255];
+            else if (details.length) continue;
+            else return;   // incompleta: el resto no se entiende
+            if (!details.length) i += n[0] === 5 ? 2 : 4;
             if (c === 38) state.color = color;
             if (c === 48) state.background = color;
         }
@@ -55,9 +66,12 @@ const ESCAPE = /\x1b(?:\[([0-?]*)[ -/]*([@-~])?|\](?:[^\x07\x1b]|\x1b(?!\\))*(?:
 // eslint-disable-next-line no-control-regex
 const CONTROL = /[\x00-\x08\x0b-\x1f]/g;
 
-/** Los trozos del texto: [{text, color, background, inverse}] (colores [r,g,b,a] o null). */
+/**
+ * Los trozos del texto: [{text, color, background, bold, dim, italic, underline, inverse, strike, cursor}]
+ * (colores [r,g,b,a] o null; cursor: 0 no, 1 bloque, 2 subrayado, 3 barra, 4 bloque hueco).
+ */
 export function ansiPieces(theme, text) {
-    const out = [], state = { color: null, background: null, inverse: false };
+    const out = [], state = { color: null, background: null, ...STYLES, cursor: 0 };
     const push = (piece) => {
         const clean = piece.replace(CONTROL, "");
         if (clean) out.push({ text: clean, ...state });
@@ -67,6 +81,8 @@ export function ansiPieces(theme, text) {
         push(text.slice(last, m.index));
         last = m.index + m[0].length;
         if (m[2] === "m" && /^[0-9;:]*$/.test(m[1])) applySgr(theme, state, m[1]);
+        else if (m[2] === "h" && /^\?8801;[1-4]$/.test(m[1])) state.cursor = Number(m[1].slice(-1));
+        else if (m[2] === "l" && m[1] === "?8801") state.cursor = 0;
     }
     push(text.slice(last));
     return out;

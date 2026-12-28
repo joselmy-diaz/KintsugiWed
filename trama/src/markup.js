@@ -83,7 +83,7 @@ export function attributeAtWidth(node, name, width) {
     return value;
 }
 
-const BASE_ATTRIBUTES = ["id", "onClick", "onhover", "onwheel", "onmousedown", "onmouseup",
+const BASE_ATTRIBUTES = ["id", "onClick", "onhover", "onwheel", "onmousedown", "onmouseup", "onmousemove",
     "onkeydown", "onkeyup", "onkey", "onresize", "menu"];
 const MOTION_ATTRIBUTES = ["opacity", "transition", "duration", "ease", "delay",
     "translate-x", "translate-y", "scale", "rotate", "animate", "layout", "enter", "exit", "cursor"];
@@ -113,9 +113,9 @@ const TAG_ATTRIBUTES = {
         "ansi", "font", "bold"],
     button: ["href", "type", ...BOX, "color", "size", "width", "height", "gap", "align", "valign", "clip", "font", "bold", "disabled"],
     input: [...FIELD, "onSubmit", "type", "min", "max", "step"],
-    textarea: [...FIELD, "colors"],
+    textarea: [...FIELD, "colors", "wrap"],
     rect: ["color", "width", "height", "radius", "border", "border-width", "shadow", "shadow-color"],
-    scroll: CONTAINER,
+    scroll: [...CONTAINER, "stick"],
     spacer: ["width", "height"],
     separator: ["color", "thickness", "orientation", "width", "height"],
     image: ["src", "width", "height", "fit", "border", "border-width"],
@@ -123,7 +123,7 @@ const TAG_ATTRIBUTES = {
     canvas: ["points", "background", "width", "height", "radius", "border", "border-width"],
     outlet: [...BOX, "src", "gap", "width", "height", "direction"],
 };
-const NOT_RESPONSIVE = [...WEB, "bind", "colors", "disabled", "modal", "onClose", "onChange", "onSubmit", "type", "min", "max", "step", "ansi", "fit", "placeholder", "src", "autoplay", "loop", "muted", "controls"];
+const NOT_RESPONSIVE = [...WEB, "bind", "colors", "wrap", "stick", "disabled", "modal", "onClose", "onChange", "onSubmit", "type", "min", "max", "step", "ansi", "fit", "placeholder", "src", "autoplay", "loop", "muted", "controls"];
 
 export const TAGS = ["ui", "column", "row", "grid", "scroll", "text", "button", "input", "textarea",
     "context", "spacer", "separator", "rect", "image", "video", "canvas", "outlet"];
@@ -763,12 +763,16 @@ export function validateStyles(node) {
         }
         // type, min, max y step: inputError, al acabar el bucle.
         if (["type", "min", "max", "step", "bind", "placeholder", "points", "menu", "colors"].includes(name)) continue;
-        if (["underline", "selectable", "ansi", "autoplay", "loop", "muted", "controls", "bold", "disabled", "modal"].includes(name)) {
+        if (["underline", "selectable", "ansi", "autoplay", "loop", "muted", "controls", "bold", "disabled", "modal", "wrap"].includes(name)) {
             if (value !== "true" && value !== "false") return `'${name}' must be true or false (line ${line})`;
             continue;
         }
         if (name === "orientation") {
             if (value !== "horizontal" && value !== "vertical") return `'orientation' must be horizontal or vertical (line ${line})`;
+            continue;
+        }
+        if (name === "stick") {
+            if (value !== "bottom" && value !== "none") return `'stick' must be bottom or none (line ${line})`;
             continue;
         }
         if (name === "justify") {

@@ -1,5 +1,5 @@
 // Entrar con nombre y contraseña, sin el enlace: lo mismo que host/src/account.c. Las cuentas
-// son las de `kintsugictl web user`: las crea y las comprueba él, con la contraseña por su
+// son las de `kintsugictl web user`: las crea y las comprueba user.pz, con la contraseña por su
 // entrada. Aquí no se lee ningún hash.
 !# export begin, exists, check, create, fields, inside
 !# import "fs"
@@ -9,14 +9,14 @@
 var TRIES = 5, PAUSE = 60;   // fallos seguidos, de cualquiera, y los segundos que se espera después
 var FILE = (env("XDG_DATA_HOME") || ((env("HOME") ?? "") + "/.local/share")) + "/kintsugi/accounts/kintsugi-web/users.json";
 
-var tool = "kintsugictl";
+var tool = "kintsugictl", program = "";   // program: user.pz
 var busy = false, failures = 0, closed_until = 0;
 
-function begin(kintsugictl) { tool = kintsugictl; }
+function begin(kintsugictl, user_program) { tool = kintsugictl; program = user_program; }
 function exists() { return fs.exists(FILE) && (fs.read(FILE) ?? "").includes("\"$y$"); }
 
 function ask(order, name, password) {
-    return await process.run([tool, "web", "user", order, "--stdin"], {input: name + "\n" + password + "\n", timeout: 30});
+    return await process.run([tool, program, "--", order, "--stdin"], {input: name + "\n" + password + "\n", timeout: 30});
 }
 
 // "ok", "wrong", "wait" (demasiados fallos) o "error". De una en una: comprobar una contraseña

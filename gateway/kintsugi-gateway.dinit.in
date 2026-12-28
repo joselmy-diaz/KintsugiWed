@@ -13,7 +13,7 @@
 # Cómo funciona: gateway/README.md de KintsugiWed
 
 type                   = process
-command                = @CMAKE_INSTALL_PREFIX@/bin/kintsugi-gateway --listen *:7443 --cert /etc/kintsugi/gateway/cert.pem --key /etc/kintsugi/gateway/key.pem
+command                = @CMAKE_INSTALL_PREFIX@/@KINTSUGI_PLUGINS_DIR@/kintsugi-gateway/kintsugi-gateway --listen *:7443 --cert /etc/kintsugi/gateway/cert.pem --key /etc/kintsugi/gateway/key.pem
 run-as                 = @KINTSUGI_GATEWAY_USER@
 # Arranca el demonio, pero no se para con él: cada conexión abre la suya al
 # socket, y con `depends-on` parar el demonio dejaría la pasarela parada.

@@ -17,7 +17,7 @@ await vm.run();     // termina cuando se cierra la ventana (exit() o trama.windo
 Para probar un `.pz`:
 
 ```sh
-kintsugi-web app.pz --open                # lo compila y abre http://127.0.0.1:8090/app
+kintsugictl web app.pz --open                # lo compila y abre http://127.0.0.1:8090/app
 ```
 
 La dirección acepta `?theme=nord` y `?arg=...` (para `args()`).
@@ -40,7 +40,7 @@ Sin DOM (Node) la ventana se construye igual y se cierra tras
 
 | Función | En la web |
 |---|---|
-| `element`, `each`, `watch`, `markup`, `check`, `validate`, `measure`, `mouse`, `copy`, `replay`, `match` | Igual que en C |
+| `element`, `each`, `watch`, `markup`, `check`, `validate`, `measure`, `mouse`, `copy`, `replay`, `scroll`, `match` | Igual que en C |
 | `route`, `go`, `back`, `forward` | Igual que en C, con la dirección del navegador: `/app#/notes/3`. Recargar conserva la ruta, no las variables del programa. `back` y `forward` cambian la ruta un momento después |
 | `window(App, opciones)` | Monta `App` en `host.mount`. `title`, `width`, `height`, `theme`, `onframe`, `max_fps`, `frames`. Devuelve una espera que termina al cerrar |
 | `screen(App, opciones)` | Igual, a pantalla completa |
@@ -65,6 +65,17 @@ página oculta el navegador no da fotogramas: `onframe` sigue, una vez por
 segundo (o menos, si el navegador frena los temporizadores), para que un
 programa pueda seguir preguntando a sus módulos.
 
+`trama.scroll(id, "top" | "bottom" | píxeles)` se hace con el DOM ya parcheado
+(`scrollNow` en `view.js`), y `<scroll stick="bottom">` (`data-stick`) vuelve al
+final tras cada cambio, al cambiar el tamaño y cuando carga una imagen, salvo si
+la persona subió. En una página sin JavaScript (`static.js`) no hacen nada.
+
+Los tamaños salen como en la ventana (`fillFree` en `render.js`): un `<scroll>` a lo
+alto, un campo a lo ancho y lo que lleva `min-w-0` o `min-h-0` no cuentan en lo que
+mide quien los contiene, siempre que el tamaño de este no dependa de lo de dentro
+(`sized`: un número, o `fill` dentro de otro así). Si depende (`h-auto`), cuentan:
+si no, se quedarían en nada.
+
 ## Archivos
 
 | Archivo | Qué hace | Viene de |
@@ -74,7 +85,7 @@ programa pueda seguir preguntando a sus módulos.
 | `src/markup.js` | Atributos, utilidades y validación | `markup.c`, `markup_utilities.c`, `ui_style.c` |
 | `src/order.js` | El orden de los atributos: gana la última utilidad | `tk_order.c` |
 | `src/input_type.js` | Los `type` de `<input>`: qué se escribe y cuándo vale | `input_type.c` |
-| `src/ansi.js` | Los colores de `<text ansi>` | `ansi.c` |
+| `src/ansi.js` | Los colores y estilos de `<text ansi>`, y su cursor | `ansi.c` |
 | `src/theme.js` | Temas, colores derivados y contraste | `theme.c` |
 | `src/document.js` | Árbol → documento; `trama.markup` | `tk_document.c` |
 | `src/render.js` | Documento → HTML y CSS | |
@@ -109,9 +120,11 @@ En CTest: `WebTramaDom`, en un Chromium o Brave sin ventana (se salta si no hay
 ninguno). Lo que solo pasa con un DOM (`tests/dom/dom_cases.js`, con los
 programas de `tests/dom/`): que un clic o una tecla se pinten antes del
 fotograma siguiente y la rueda en el suyo, los campos que el programa cambia,
-la rueda sobre un elemento que se cambió, algo más dentro de la raíz, que una
-tecla no recorra la página, y miles de cambios al azar (`richTree` de
-`random_tree.js`) comparando el DOM parcheado con el dibujado de cero.
+la rueda sobre un elemento que se cambió, los tamaños de `layout.pz` (los mismos que
+`Trama/tests/shrink_test.c`), `trama.scroll`, `stick`, las líneas que parte un
+`<textarea>`, con la rueda y las teclas de verdad (`Input.dispatch*`), algo más
+dentro de la raíz, que una tecla no recorra la página, y miles de cambios al azar
+(`richTree` de `random_tree.js`) comparando el DOM parcheado con el dibujado de cero.
 `motion.js` y `gestures.js` siguen sin prueba propia.
 
 ## Falta

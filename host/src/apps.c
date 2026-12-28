@@ -186,6 +186,52 @@ bool programs_code(Program* p, bool map, Buf* out) {
     return there;
 }
 
+// ---------------------------------------------------------------- el icono
+
+/** project.pz de la carpeta del programa o de las de arriba, hasta la del repositorio o la
+ *  personal: como find_project en el compilador de Kintsugi. Deja la carpeta en `dir`. */
+static bool project_of(const Program* p, char dir[PATH_MAX], Buf* text) {
+    const char* home = getenv("HOME");
+    snprintf(dir, PATH_MAX, "%s", p->dir);
+    for (int depth = 0; depth < 32; depth++) {
+        char path[PATH_MAX + 16];
+        snprintf(path, sizeof path, "%s/project.pz", dir);
+        if (read_file(path, text)) return true;
+        snprintf(path, sizeof path, "%s/.git", dir);
+        if (access(path, F_OK) == 0 || (home && strcmp(dir, home) == 0)) return false;
+        char* slash = strrchr(dir, '/');
+        if (!slash || slash == dir) return false;
+        *slash = '\0';
+    }
+    return false;
+}
+
+char* programs_icon(const Program* p) {
+    char dir[PATH_MAX], path[2 * PATH_MAX], real[PATH_MAX], real_dir[PATH_MAX];
+    Buf text = { 0 };
+    char* icon = NULL;
+    if (project_of(p, dir, &text) && text.len > 0) {
+        for (const char* line = text.data; line && !icon; line = strchr(line, '\n')) {
+            line += *line == '\n';
+            if (strncmp(line, "!#", 2) != 0) continue;
+            const char* at = line + 2 + strspn(line + 2, " \t");
+            if (strncmp(at, "icon", 4) != 0) continue;
+            at += 4 + strspn(at + 4, " \t");
+            size_t n = *at == '"' ? strcspn(at + 1, "\"\n") : 0;
+            if (n > 0 && at[1 + n] == '"') icon = must(strndup(at + 1, n));
+        }
+    }
+    buf_free(&text);
+    if (!icon) return NULL;
+    // Lo verá quien abra la página: solo una imagen de la carpeta del proyecto, y no oculta.
+    snprintf(path, sizeof path, "%s%s%s", icon[0] == '/' ? "" : dir, icon[0] == '/' ? "" : "/", icon);
+    free(icon);
+    if (!realpath(dir, real_dir) || !realpath(path, real)) return NULL;
+    size_t n = strlen(real_dir);
+    if (strncmp(real, real_dir, n) != 0 || real[n] != '/' || strstr(real + n, "/.") || !(ends_with(real, ".svg") || ends_with(real, ".png"))) return NULL;
+    return must(strdup(real));
+}
+
 // ---------------------------------------------------------------- apps instaladas
 
 static void share_dir(char* out, size_t size) {

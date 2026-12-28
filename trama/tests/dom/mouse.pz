@@ -1,0 +1,15 @@
+!# import "trama"
+// Los eventos del ratón de una zona (run_dom.js).
+var said = [];
+function note(e) {
+    said = said + [e.event + " " + e.x + "," + e.y + " " + (e.button ?? e.dy) + " " + (e.shift ? "shift" : "") + (e.ctrl ? "ctrl" : "") + (e.alt ? "alt" : "")];
+}
+function App() {
+    return <ui>
+        <column id="area" w-40 h-40 onmousedown={note} onmousemove={note} onmouseup={note} onwheel={note}><text>area</text></column>
+        <column id="plain" w-40 h-10 onmousedown={note} onmouseup={note}/>
+        <text id="out">out</text>
+        <text id="said">{said.join("|")}</text>
+    </ui>;
+}
+await trama.window(App, {title: "mouse"});

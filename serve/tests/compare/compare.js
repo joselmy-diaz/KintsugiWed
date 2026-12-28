@@ -214,7 +214,7 @@ async function control(s) {
     await page("all closed", "/hello", other);
     await page("and the link too", `/hello?key=${last}`, null);
     if (s.control) {
-        const link = spawnSync(CLI, ["web", "link", String(s.port)], { env: place.env, encoding: "utf8" });
+        const link = spawnSync(C, ["link", String(s.port)], { env: place.env, encoding: "utf8" });
         steps.push(["kintsugictl web link", { status: link.status, out: plain(s, link.stdout), err: plain(s, link.stderr) }]);
         steps.push(["the file of the control", { status: statSync(s.control.file).mode & 0o777, folder: statSync(join(s.control.file, "..")).mode & 0o077 && statSync(join(s.control.file, "../..")).mode & 0o077, keys: Object.keys(s.control).sort().join(), url: plain(s, s.control.url), size: token.length, pid: existsSync(`/proc/${s.control.pid}`) }]);
         await to("POST", "/stop");

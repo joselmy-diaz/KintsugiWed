@@ -5,7 +5,7 @@ cambiarlo. El juego se pinta con WebGL 2 en un `<canvas>` y la interfaz de Trama
 (marcador, botones) va encima en HTML.
 
 ```sh
-kintsugi-web ../Karakuri/examples --open     # http://127.0.0.1:8090/particles
+kintsugictl web ../Karakuri/examples --open     # http://127.0.0.1:8090/particles
 ```
 
 - `src/index.js`: las funciones, las mismas que las de C (`Karakuri/README.md`, que es

@@ -16,7 +16,7 @@ import { escapeHtml, formatF, formatG, parseFloatText, parseUnsigned } from "./f
 // Atributo de transformación, su variable de CSS y su unidad.
 const TRANSFORMS = [["translate-x", "--tx", "px"], ["translate-y", "--ty", "px"], ["rotate", "--rt", "deg"], ["scale", "--sc", ""]];
 
-export const POINTER_EVENTS = ["onClick", "onhover", "onmousedown", "onmouseup", "onwheel", "onkeydown", "onkeyup", "onkey", "onresize", "onChange", "onSubmit", "onClose",
+export const POINTER_EVENTS = ["onClick", "onhover", "onmousedown", "onmouseup", "onmousemove", "onwheel", "onkeydown", "onkeyup", "onkey", "onresize", "onChange", "onSubmit", "onClose",
     "ondragstart", "ondragend", "ondragenter", "ondragleave", "ondrop"];
 
 const TRANSPARENT = [0, 0, 0, 0];
@@ -58,6 +58,9 @@ const g = (x) => formatG(Math.fround(x));
 const rgba = (c) =>
     `rgba(${Math.trunc(c[0])},${Math.trunc(c[1])},${Math.trunc(c[2])},${formatG(Math.fround(c[3] / 255), 3)})`;
 const cssColor = (property, c) => `${property}:${rgba(c)};`;
+// <text ansi>: la letra tenue, y el cursor de subrayado, barra y bloque hueco (ansi.js).
+const dimmed = ([r, g, b, a]) => [r, g, b, a * 0.6];
+const CURSOR_SHAPES = { 2: "0 -2px", 3: "2px 0", 4: "0 0 0 1px" };
 
 class Render {
     constructor(doc, options) {
@@ -81,11 +84,14 @@ class Render {
         };
         find(doc.root);
         this.z = 0;   // la capa de quien contiene lo que se dibuja
+        // Si el ancho y el alto de quien lo contiene no dependen de lo que tiene dentro
+        // (un número, o fill dentro de otro así): solo entonces algo puede no contar en él.
+        this.sized = { width: true, height: true };
         this.enter();
     }
 
     // De qué depende la etiqueta de un elemento además de sus atributos.
-    enter() { this.scope = `${this.backdrop}|${this.z}|${this.form}`; }
+    enter() { this.scope = `${this.backdrop}|${this.z}|${this.form}|${this.sized.width}|${this.sized.height}`; }
 
     /** Escribe la etiqueta de apertura (make da {out, ...}) o la de otro dibujo, y devuelve lo que dio make. */
     open(node, parentHorizontal, make, url = null) {
@@ -151,6 +157,34 @@ class Render {
         if (size.kind === "grow") return "align-self:stretch;";
         if (size.kind === "fit") return "";
         return `${dimension}:${g(size.px)}px;`;
+    }
+
+    // Un `fill` que no cuenta en lo que mide quien lo contiene, como en la ventana (allí un
+    // <scroll> y un campo tienen mínimo 0): si no, un <scroll> largo estira su fila y no
+    // desplaza nada, y dos campos se salen de la suya. En el eje de la fila el sitio lo da
+    // flex; en el otro, un mínimo del 100%, sin pasar de los topes que ponga el elemento.
+    // "" si no crece, va fuera del flujo o quien lo contiene se ajusta a lo de dentro.
+    fillFree(node, name, parentHorizontal) {
+        if (!this.sized[name] || this.size(node, name, 0).kind !== "grow" || this.position(node) !== null) return "";
+        if ((name === "width") === parentHorizontal) return `${name}:0;`;
+        const low = this.number(node, `min-${name}`, 0), high = this.number(node, `max-${name}`, 0);
+        const full = high > 0 ? `min(100%,${g(high)}px)` : "100%";
+        return `${name}:0;min-${name}:${low > 0 ? `max(${g(low)}px,${full})` : full};`;
+    }
+
+    // min-w-0 y min-h-0 en algo que crece: puede quedar más pequeño que lo de dentro.
+    shrinkable(node, parentHorizontal) {
+        let css = "";
+        for (const name of ["width", "height"]) {
+            const minimum = this.attr(node, `min-${name}`), size = this.attr(node, name);
+            // Sin decirlo, un <text> mide lo que su texto, y un botón y un campo no crecen a lo alto.
+            const grows = size === null ? !["text", "button", "input", "textarea"].includes(node.name) ||
+                (node.name !== "text" && name === "width") : size === "fill";
+            if (minimum === null || this.number(node, `min-${name}`, 1) !== 0 || !grows) continue;
+            const free = this.fillFree(node, name, parentHorizontal);
+            css += (name === "width") === parentHorizontal || !free ? `${free}min-${name}:0;` : free;
+        }
+        return css;
     }
 
     // Tope de tamaño, capa, cursor, recorte y lo que mueve dom.js: lo que vale
@@ -522,7 +556,7 @@ class Render {
         return node.children.filter((c) => c.type === "text").map((c) => (ansi ? ansi(c.text) : escapeHtml(c.text))).join("");
     }
 
-    // <text ansi>: cada trozo con el color que le toca.
+    // <text ansi>: cada trozo con el color y el estilo que le tocan.
     ansiHtml(text, color, backdrop) {
         const texts = this.memory?.texts, key = `${color}|${backdrop}|${text}`;
         return texts?.get(key) ?? (texts ? texts.set(key, this.ansiPieces(text, color, backdrop)) : this.ansiPieces(text, color, backdrop));
@@ -531,12 +565,23 @@ class Render {
     ansiPieces(text, color, backdrop) {
         return ansiPieces(this.theme, text).map((piece) => {
             const front = piece.color ?? color;
-            let css = "";
-            if (piece.inverse) css = cssColor("color", piece.background ?? backdrop) + cssColor("background", front);
-            else {
-                if (piece.color) css += cssColor("color", this.theme.readable(front, piece.background ?? backdrop));
+            let css = "", ink = null;
+            // El cursor de bloque, como el inverso; sobre algo ya inverso se ve al revés.
+            if (piece.inverse !== (piece.cursor === 1)) {
+                ink = piece.background ?? backdrop;
+                css += cssColor("background", front);
+            } else {
+                if (piece.color) ink = this.theme.readable(front, piece.background ?? backdrop);
                 if (piece.background) css += cssColor("background", piece.background);
             }
+            if (piece.dim) ink = dimmed(ink ?? front);
+            if (ink) css = cssColor("color", ink) + css;
+            if (piece.bold) css += "font-weight:700;";
+            if (piece.italic) css += "font-style:italic;";
+            const lines = [piece.underline && "underline", piece.strike && "line-through"].filter(Boolean);
+            if (lines.length) css += `text-decoration:${lines.join(" ")};`;
+            // Los otros cursores, por dentro: que no muevan el texto.
+            if (piece.cursor > 1) css += `box-shadow:inset ${CURSOR_SHAPES[piece.cursor]} ${rgba(piece.inverse ? piece.background ?? backdrop : front)};`;
             return css ? `<span style="${css}">${escapeHtml(piece.text)}</span>` : escapeHtml(piece.text);
         }).join("");
     }
@@ -561,7 +606,7 @@ class Render {
         const backdrop = over(background, this.backdrop);
         out += this.place(node, () => ["width", "height"].map((name) =>
             (this.attr(node, name) !== null ? this.cssSize(this.size(node, name, 0), name === "width", parentHorizontal) : "")).join(""));
-        out += this.font(node);
+        out += this.shrinkable(node, parentHorizontal) + this.font(node);
         const align = this.attr(node, "align"), valign = this.attr(node, "valign");
         if (align === "center" || align === "right") out += `text-align:${align};`;
         if (valign === "center" || valign === "bottom") {
@@ -600,6 +645,7 @@ class Render {
         out += this.motion(node, "background", over(background, this.backdrop));
         out += this.place(node, () => this.cssSize(this.size(node, "width", 0), true, parentHorizontal) +
             this.cssSize(this.attr(node, "height") !== null ? this.size(node, "height", 0) : { kind: "fit", px: 0 }, false, parentHorizontal));
+        out += this.shrinkable(node, parentHorizontal);
         out += this.font(node) + (this.attr(node, "align") === "center" ? "text-align:center;" : "");
         out += this.alignment(node, false);
         out += this.box(node, this.number(node, "padding", 10), this.number(node, "gap", 0), this.number(node, "radius", 8), TRANSPARENT);
@@ -642,8 +688,10 @@ class Render {
             const height = this.attr(node, "height");
             out += this.place(node, () => width() + (height !== null && height !== "auto"
                 ? this.cssSize(this.size(node, "height", 0), false, parentHorizontal) : "min-height:5em;field-sizing:content;"));
-            out += this.padding(node, this.number(node, "padding", 8), true) + "resize:vertical;white-space:pre;tab-size:4;";
+            out += this.padding(node, this.number(node, "padding", 8), true) + "resize:vertical;tab-size:4;" +
+                (textareaWraps(node) ? "white-space:pre-wrap;overflow-wrap:break-word;" : "white-space:pre;");
         }
+        out += this.fillFree(node, "width", parentHorizontal);
         out += this.font(node);
         out += `border-radius:${g(this.number(node, "radius", 8))}px;font-size:${g(this.number(node, "size", t.sizes.input_text_size))}px;`;
         const background = this.color(node, "background", c.input_background);
@@ -677,6 +725,7 @@ class Render {
             return this.cssSize(width, true, parentHorizontal) +
                 this.cssSize({ kind: "fixed", px: this.number(node, "height", CHECKBOX_SIZE) }, false, parentHorizontal);
         });
+        if (!check) out += this.fillFree(node, "width", parentHorizontal);
         out += `border-radius:${g(this.number(node, "radius", check ? 5 : 8))}px;`;
         if (background[3] > 0) out += cssColor("background-color", background);
         out += cssColor("--on", color) + cssColor("--off", c.input_border);
@@ -764,10 +813,11 @@ class Render {
     }
 
     container(node, parentHorizontal) {
-        const outer = this.backdrop, outerZ = this.z, outerForm = this.form, outerScope = this.scope;
-        const { tag, horizontal, grid, flow, gap, backdrop, z } = this.open(node, parentHorizontal, () => this.containerTag(node, parentHorizontal));
+        const outer = this.backdrop, outerZ = this.z, outerForm = this.form, outerScope = this.scope, outerSized = this.sized;
+        const { tag, horizontal, grid, flow, gap, backdrop, z, sized } = this.open(node, parentHorizontal, () => this.containerTag(node, parentHorizontal));
         this.backdrop = backdrop;
         this.z = z;
+        this.sized = sized;
         if (tag === "form") this.form = true;
         this.enter();
         if (grid) this.cells(node, gap, flow);
@@ -775,6 +825,7 @@ class Render {
         this.backdrop = outer;
         this.z = outerZ;
         this.form = outerForm;
+        this.sized = outerSized;
         this.scope = outerScope;
         this.out += `</${tag}>`;
     }
@@ -790,9 +841,13 @@ class Render {
         let out = `<${tag} class="${scroll ? "c s" : "c"}`;
         out += this.motionClasses(node, "background") + '"';
         out += this.nodeAttributes(node, scroll) + this.tagAttributes(node);
+        if (scroll && getAttribute(node, "stick") === "bottom") out += ' data-stick="bottom"';
         out += ' style="';
         out += this.place(node, () => this.cssSize(this.size(node, "width", 0), true, parentHorizontal) +
             this.cssSize(this.size(node, "height", 0), false, parentHorizontal));
+        out += this.shrinkable(node, parentHorizontal);
+        // Solo a lo alto: a lo ancho sí cuenta lo de dentro, como en la ventana.
+        if (scroll && parentHorizontal) out += this.fillFree(node, "height", parentHorizontal);
         out += flow ? "flex-direction:row;flex-wrap:wrap;align-content:flex-start;justify-content:flex-start;align-items:flex-start;"
             : grid ? "flex-direction:column;justify-content:flex-start;align-items:flex-start;" : this.alignment(node, horizontal);
         const gap = this.number(node, "gap", 0);
@@ -805,7 +860,18 @@ class Render {
         if (position === "absolute" || position === "fixed") {
             z = Math.max(z + 1, this.attr(node, "z") !== null ? Math.trunc(this.number(node, "z", 0)) : 0);
         }
-        return { out: `${out}">`, tag, horizontal, grid, flow, gap, z, backdrop: over(background, this.backdrop) };
+        const sized = { width: this.sizedAxis(node, "width"), height: !grid && this.sizedAxis(node, "height") };
+        return { out: `${out}">`, tag, horizontal, grid, flow, gap, z, sized, backdrop: over(background, this.backdrop) };
+    }
+
+    // ¿Su ancho (o su alto) no depende de lo que tiene dentro?
+    sizedAxis(node, name) {
+        if (this.position(node) === null) {
+            const { kind } = this.size(node, name, 0);
+            return kind === "fixed" || (kind === "grow" && this.sized[name]);
+        }
+        const size = this.attr(node, name), sides = name === "width" ? ["left", "right"] : ["top", "bottom"];
+        return size !== null ? size !== "auto" : sides.every((side) => this.attr(node, side) !== null);
     }
 
     // Los hijos de una rejilla, por filas.
@@ -831,6 +897,12 @@ class Render {
         }
         if (open) this.out += "</div>";
     }
+}
+
+/** ¿Parte las líneas largas? Lo dice wrap; sin él, sí, salvo con colors (un editor de código). */
+function textareaWraps(node) {
+    const wrap = getAttribute(node, "wrap");
+    return wrap !== null ? wrap === "true" : getAttribute(node, "colors") === null;
 }
 
 /** Los atributos del <input> del navegador para cada tipo. */

@@ -15,7 +15,7 @@ import { getAttribute } from "./markup.js";
 import { fieldValue, inputSpec, inputValid, isControl, isNumeric, numberToStore } from "./input_type.js";
 import { parseFloatText } from "./format.js";
 
-const POINTER = ["onClick", "onhover", "onmousedown", "onmouseup", "onwheel", "onClose",
+const POINTER = ["onClick", "onhover", "onmousedown", "onmouseup", "onmousemove", "onwheel", "onClose",
     "ondragstart", "ondragend", "ondragenter", "ondragleave", "ondrop"];
 const KEYS = ["onkeydown", "onkeyup", "onkey"];
 
@@ -85,6 +85,8 @@ export class View {
         this.pending = false;
         this.tasks = 0;
         this.onClose = null;
+        this.scrolls = options.scrolls ?? [];   // lo pedido con trama.scroll: {id, to}
+        this.onScroll = null;
         this.followRoute();
         this.build();
     }
@@ -194,6 +196,19 @@ export class View {
     redraw() {
         this.pending = false;
         if (this.update()) this.onChange(this);
+        this.scrollNow();
+    }
+
+    /** Lo que pidió trama.scroll, con lo nuevo ya dibujado. Un id que no está se dice, también sin DOM. */
+    scrollNow() {
+        const { scrolls } = this;
+        if (this.closed || !scrolls?.length) return;
+        const has = (node, id) => (node.name === "scroll" && getAttribute(node, "id") === id) ||
+            (node.children ?? []).some((child) => child.type === "element" && has(child, id));
+        for (const { id, to } of scrolls.splice(0)) {
+            if (has(this.doc.root, id)) this.onScroll?.(id, to);
+            else this.vm.log("ERROR", `trama.scroll: there is no <scroll> with id "${id}"`);
+        }
     }
 
     /** Otro tema, sin volver a ejecutar la vista. */
@@ -272,7 +287,7 @@ export class View {
     /**
      * Un evento sobre los nodos del último HTML (índices de data-n, de fuera
      * hacia dentro): "onClick", "onhover",
-     * "onmousedown", "onmouseup", "onwheel", "input" (con el texto),
+     * "onmousedown", "onmouseup", "onmousemove", "onwheel", "input" (con el texto),
      * "submit", "onkeydown", "onkeyup", "onkey", "onresize" (con el tamaño) y
      * "resize" (la ventana). En los demás, `value` son los campos del evento.
      * Devuelve, en "input", el texto que quedó guardado (antes de onChange). Lanza Error si no vale.

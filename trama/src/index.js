@@ -14,6 +14,7 @@
 //   route, go, back,
 //   forward, match         por dónde va el programa: lo que va tras # en la dirección
 //   measure, replay        el tamaño de un texto / repetir las animaciones de un id
+//   scroll                 mover un <scroll>: trama.scroll("id", "top" | "bottom" | píxeles)
 //   mouse, copy            dónde está el ratón / un texto al portapapeles
 //   markup, check          el documento como texto .trama / si es válido
 //   parse, load, components  necesitan el parser de .trama: aún no
@@ -156,6 +157,7 @@ export function openView(vm, args, screen, name, layer = null) {
             menu,
             routes,
             onroute,
+            scrolls: scrollsOf(vm),
             width: width || (container && container.clientWidth) || 1280,
             url: host.url,
             basePath: host.scriptPath || "",
@@ -200,9 +202,12 @@ export function openView(vm, args, screen, name, layer = null) {
         }
         tramaView.measure = dom.measure;
         tramaView.onReplay = dom.replay;
+        tramaView.onScroll = dom.scroll;
         tramaView.mouse = dom.mouse;
         tramaView.copy = dom.copy;
     }
+
+    if (dom) tramaView.scrollNow();   // lo pedido antes de abrirla
 
     // Frames: solo hacen falta con onframe (animaciones) o con un límite
     // (pruebas); si no, se pinta cuando hay un evento o una espera termina.
@@ -231,6 +236,7 @@ export function openView(vm, args, screen, name, layer = null) {
                 const put = (k, v) => info.put(k, Number.isFinite(v) ? v : 0);
                 put("time", t - started); put("dt", t - last); put("frame", count);
                 put("x", box.x); put("y", box.y); put("width", box.width); put("height", box.height);
+                info.put("focused", globalThis.document?.hasFocus?.() ?? true);
                 put("screen_x", 0); put("screen_y", 0);
                 put("screen_width", globalThis.screen?.width || box.width);
                 put("screen_height", globalThis.screen?.height || box.height);
@@ -256,6 +262,13 @@ export function openView(vm, args, screen, name, layer = null) {
     }
     host.onView?.(tramaView);
     return new Waiter(closed, { auto: true, label: "window" });
+}
+
+/** Lo que trama.scroll pidió y aún no se ha hecho, de cada VM: {id, to}. */
+const pendingScrolls = new WeakMap();
+function scrollsOf(vm) {
+    if (!pendingScrolls.has(vm.life)) pendingScrolls.set(vm.life, []);
+    return pendingScrolls.get(vm.life);
 }
 
 const functions = (vm) => ({
@@ -343,6 +356,17 @@ const functions = (vm) => ({
             return false;
         }
         for (const view of openViews.get(vm.life) || []) view.replay(id);
+        return true;
+    },
+    // Mueve un <scroll>: vale tras el siguiente dibujo, con lo que este evento haya añadido.
+    scroll: (ctx, args) => {
+        const id = arg(args, 0), to = arg(args, 1);
+        if (typeof id !== "string" || !id || !(to === "top" || to === "bottom" || (typeof to === "number" && Number.isFinite(to) && to >= 0))) {
+            vm.log("ERROR", 'trama.scroll: usage: trama.scroll("id", "top" | "bottom" | pixels)');
+            return false;
+        }
+        scrollsOf(vm).push({ id, to });
+        for (const view of openViews.get(vm.life) || []) view.refresh();
         return true;
     },
     markup: (ctx, args) => {

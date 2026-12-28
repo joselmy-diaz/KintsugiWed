@@ -25,8 +25,11 @@ Host host;
 static atomic_int connections;
 
 static const char USAGE[] =
-    "usage: kintsugi-web APP.pz|DIR... [options]\n"
-    "       kintsugi-web --site FILE.pz [options]\n"
+    "usage: kintsugictl web APP.pz|DIR... [options]\n"
+    "       kintsugictl web --site FILE.pz [options]\n"
+    "       kintsugictl web APP.pz --export FOLDER [--with PATH]...\n"
+    "       kintsugictl web link [PORT] [--new]\n"
+    "       kintsugictl web user add NAME | remove NAME | list\n"
     "Opens .pz programs in the browser at http://127.0.0.1:PORT/NAME\n\n"
     "  --site FILE.pz      a web site: its settings, pages and api are in that program\n"
     "  --port N            port (8090; 0: a free one)\n"
@@ -35,10 +38,17 @@ static const char USAGE[] =
     "                      (kintsugictl module allow): they do things here, as you\n"
     "  --apps              the installed apps too: they run in the browser and use this computer,\n"
     "                      as you, through their modules\n"
+    "  --reload            load the pages again when a file changes, also in a public site: for\n"
+    "                      working on it, not for publishing (the other pages always do it)\n"
     "  --hours N           how long the session lasts with --computer or --apps (12, at most 24)\n"
     "  --kintsugictl PATH  the compiler (kintsugictl)\n\n"
-    "The link again, later: kintsugictl web link\n"
-    "Who can log in with a name and a password: kintsugictl web user\n";
+    "--export: leave the program in that folder, ready for any web server, like GitHub Pages. For\n"
+    "  programs without modules. It takes the files that the program names; --with adds another\n"
+    "  file or folder of the program. Anyone can see what is in it\n"
+    "link: show the link (with its key) that opens a session in the servers running on this\n"
+    "  computer, one per line. PORT: only that one. --new: make a new link first; the old one\n"
+    "  stops working, open sessions go on. Whoever has it uses this computer as you\n"
+    "user: who can log in without the link, with a name and a password\n";
 
 // Host: que un nombre de fuera apuntado a 127.0.0.1 no valga.
 static bool right_host(const char* name) {
@@ -114,12 +124,19 @@ static void find_web(void) {
     ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
     if (n > 0) {
         exe[n] = '\0';
-        for (int i = 0; i < 2 && strrchr(exe, '/'); i++) *strrchr(exe, '/') = '\0';
+        // PREFIJO/lib/kintsugi/plugins/kintsugi-web/kintsugi-web
+        for (int i = 0; i < 5 && strrchr(exe, '/'); i++) *strrchr(exe, '/') = '\0';
         snprintf(dir, sizeof dir, "%s/share/kintsugi-web", exe);
         if (is_web(dir)) return;
     }
     if (!is_web(KINTSUGI_WEB_SOURCE) && !parts_from(KINTSUGI_WEB_DEFAULT_URL))
         fail("the code of the pages is missing: install it, or say where to download it from with KINTSUGI_WEB_URL");
+}
+
+void host_work(void) {
+    const char* tmp = getenv("TMPDIR");
+    snprintf(host.work, sizeof host.work, "%s/kintsugi-web-XXXXXX", tmp && *tmp ? tmp : "/tmp");
+    if (!mkdtemp(host.work)) { host.work[0] = '\0'; fail("no temporary folder: %s", strerror(errno)); }
 }
 
 void host_clean(void) {
@@ -153,20 +170,33 @@ static double number_of(const char* option, const char* text, double max) {
     return n;
 }
 
+static bool takes_value(const char* option) {
+    static const char* const OPTIONS[] = { "--site", "--port", "--hours", "--kintsugictl", "--export", "--with" };
+    for (size_t i = 0; i < sizeof OPTIONS / sizeof *OPTIONS; i++) if (strcmp(option, OPTIONS[i]) == 0) return true;
+    return false;
+}
+
 int main(int argc, char** argv) {
-    host.kintsugictl = "kintsugictl";
+    const char* cli = getenv("KINTSUGI_CLI");   // el kintsugictl que lo abre
+    host.kintsugictl = cli && *cli ? cli : "kintsugictl";
+    if (argc > 1 && strcmp(argv[1], "link") == 0) return order_link(argc - 2, argv + 2);
+    if (argc > 1 && strcmp(argv[1], "user") == 0) return order_user(argc - 2, argv + 2);
     int port = 8090;
     double hours = 12;
     bool browser = false, port_given = false, hours_given = false;
-    const char* site = NULL;
+    const char *site = NULL, *export = NULL, *other = NULL;   // other: una opción que no va con --export
+    const char** with = must(calloc((size_t)argc + 1, sizeof *with));
+    size_t with_count = 0;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i], *value = i + 1 < argc ? argv[i + 1] : NULL;
         if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) { fputs(USAGE, stdout); return 0; }
         if (strncmp(a, "--", 2) != 0) continue;
+        if (strcmp(a, "--export") != 0 && strcmp(a, "--with") != 0 && strcmp(a, "--kintsugictl") != 0) other = a;
         if (strcmp(a, "--open") == 0) browser = true;
         else if (strcmp(a, "--apps") == 0) host.apps = true;
+        else if (strcmp(a, "--reload") == 0) host.reload = true;
         else if (strcmp(a, "--computer") == 0) host.computer = true;
-        else if (strcmp(a, "--site") != 0 && strcmp(a, "--port") != 0 && strcmp(a, "--hours") != 0 && strcmp(a, "--kintsugictl") != 0) fail("unknown option %s\n%s", a, USAGE);
+        else if (!takes_value(a)) fail("unknown option %s\n%s", a, USAGE);
         else if (!value) fail("%s needs a value", a);
         else {
             i++;
@@ -175,6 +205,10 @@ int main(int argc, char** argv) {
                 port_given = true;
             } else if (strcmp(a, "--site") == 0) {
                 site = value;
+            } else if (strcmp(a, "--export") == 0) {
+                export = value;
+            } else if (strcmp(a, "--with") == 0) {
+                with[with_count++] = value;
             } else if (strcmp(a, "--hours") == 0) {
                 hours = number_of(a, value, 24);
                 hours_given = true;
@@ -186,11 +220,20 @@ int main(int argc, char** argv) {
     }
     for (int i = 1; i < argc; i++) {
         if (strncmp(argv[i], "--", 2) != 0) programs_add(argv[i]);
-        else if (strcmp(argv[i], "--port") == 0 || strcmp(argv[i], "--hours") == 0 || strcmp(argv[i], "--site") == 0 || strcmp(argv[i], "--kintsugictl") == 0) i++;
+        else if (takes_value(argv[i])) i++;
     }
+    if (with_count && !export) fail("--with goes with --export");
+    if (export && other) fail("--export does not open a server: it does not go with %s", other);
+    if (export && programs_count() != 1) fail("--export: give one program");
     if (site && programs_count()) fail("--site goes alone: the programs are in its pages");
     if (!programs_count() && !host.apps && !site) fail("which programs?\n%s", USAGE);
     find_web();
+    if (export) {
+        int code = export_app(programs_find(programs_at(0)->name), export, with, with_count);
+        free(with);
+        return code;
+    }
+    free(with);
 
     // El token del demonio de otra máquina no es para el compilador, los módulos ni el
     // navegador que abre --open: no lo heredan.
@@ -208,9 +251,7 @@ int main(int argc, char** argv) {
     sigaddset(&stop, SIGHUP);
     pthread_sigmask(SIG_BLOCK, &stop, NULL);
 
-    const char* tmp = getenv("TMPDIR");
-    snprintf(host.work, sizeof host.work, "%s/kintsugi-web-XXXXXX", tmp && *tmp ? tmp : "/tmp");
-    if (!mkdtemp(host.work)) { host.work[0] = '\0'; fail("no temporary folder: %s", strerror(errno)); }
+    host_work();
 
     // Lo que usa este servidor; lo de las páginas (vm, trama, karakuri), cuando lo piden.
     if (!parts_need("site")) { host_clean(); return 1; }

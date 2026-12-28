@@ -17,8 +17,8 @@ DESTDIR=$work/root "$cmake" --install "$work/build/gateway" --prefix /usr/local 
 
 dinit=$work/root/usr/local/lib/dinit.d/kintsugi-gateway
 systemd=$work/root/usr/local/lib/systemd/system/kintsugi-gateway.service
-command='/usr/local/bin/kintsugi-gateway --listen \*:7443 --cert /etc/kintsugi/gateway/cert\.pem --key /etc/kintsugi/gateway/key\.pem'
-[ -x "$work/root/usr/local/bin/kintsugi-gateway" ] || fail "the program was not installed"
+command='/usr/local/lib/kintsugi/plugins/kintsugi-gateway/kintsugi-gateway --listen \*:7443 --cert /etc/kintsugi/gateway/cert\.pem --key /etc/kintsugi/gateway/key\.pem'
+[ -x "$work/root/usr/local/lib/kintsugi/plugins/kintsugi-gateway/kintsugi-gateway" ] || fail "the program was not installed"
 if [ "$init" = dinit ]; then
     file=$dinit other=$systemd
     [ -f "$file" ] || fail "no dinit service"

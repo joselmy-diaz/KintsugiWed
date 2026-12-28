@@ -4,6 +4,7 @@
 //
 // uso: node login.js [kintsugictl] [kintsugi-web]
 
+import { fileURLToPath } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
 import { request } from "node:http";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -98,7 +99,7 @@ try {
     check((await s.form("/_login", body)).status === 429 && (await s.ask("GET", `/hello?key=${s.key}`)).status === 303, "then nobody, not even with the password; the link still opens");
 
     // Otro servidor: la misma cuenta. Un navegador sin las apps no puede hacerse una que las tenga.
-    const user = (...a) => spawnSync(cli, ["web", "user", ...a], { env, encoding: "utf8" });
+    const user = (...a) => spawnSync(cli, [fileURLToPath(new URL("../../serve/user.pz", import.meta.url)), "--", ...a], { env, encoding: "utf8" });
     const o = await start();
     check(o.out.includes("with your name and password") && (await o.form("/_login", body)).status === 303, "the same account in another server");
     check(user("remove", "ana").status === 0 && (await o.form("/_login", body)).status === 403, "removed: it no longer opens");

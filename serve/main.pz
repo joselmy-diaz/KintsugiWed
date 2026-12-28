@@ -292,7 +292,7 @@ function number_of(option, text, most) {
 }
 
 function options_of(argv) {
-    var o = {paths: [], port: 8090, hours: 12, open: false, apps: false, computer: false, kintsugictl: "kintsugictl"};
+    var o = {paths: [], port: 8090, hours: 12, open: false, apps: false, computer: false, kintsugictl: env("KINTSUGI_CLI") || "kintsugictl"};
     for (var i = 0; i < argv.length; i += 1) {
         var a = argv[i];
         if (a == "-h" || a == "--help") { console.write(USAGE); exit(0); }
@@ -362,7 +362,7 @@ web = find_web();
 if (env("KINTSUGI_REMOTE")) { console.stderr("kintsugi-web: KINTSUGI_REMOTE is not used: the pages have no WebSockets"); }
 work = fs.temp_dir("kintsugi-web-") ?? "";
 if (work == "") { fail("no temporary folder"); }
-Account.begin(options.kintsugictl);
+Account.begin(options.kintsugictl, fs.dir() + "/user.pz");
 failure = Programs.open(options.paths, {apps: options.apps, kintsugictl: options.kintsugictl, web: web, work: work});
 if (failure != null) { fail(failure); }
 

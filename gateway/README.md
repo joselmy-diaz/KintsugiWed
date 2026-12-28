@@ -15,7 +15,8 @@ programa .pz     ──wss://casa:7443/──▶  kintsugi-gateway  ──socket
 ## Ponerla en marcha
 
 El servicio (dinit o systemd, el que use el equipo) se instala con el
-programa y **sin activar**. Lo configura una orden, que pide la contraseña:
+programa y **sin activar**. Lo configura una orden que añade a `kintsugictl` (`kintsugi-gateway.plugin` y
+`gateway.pz`; prueba `GatewayOrder`), que pide la contraseña:
 
 ```sh
 kintsugictl gateway setup      # usuario, certificado, y arrancar con el PC

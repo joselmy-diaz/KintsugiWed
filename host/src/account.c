@@ -1,5 +1,5 @@
 // Entrar con nombre y contraseña, sin el enlace. Las cuentas son las de `kintsugictl web
-// user`: las crea y las comprueba él (accounts/store de Kintsugi), con la contraseña por su
+// user`: las crea y las comprueba serve/user.pz (accounts/store de Kintsugi), con la contraseña por su
 // entrada. Aquí no se lee ningún hash. El HTML es el mismo que da serve/lib/pages.pz.
 #define _GNU_SOURCE
 #include "host.h"
@@ -39,13 +39,15 @@ bool account_exists(void) {
     return any;
 }
 
-/** kintsugictl web user ORDER --stdin. Da con qué código acabó, o -1. */
+/** user.pz ORDER --stdin (serve/). Da con qué código acabó, o -1. */
 static int ask(const char* order, const char* name, const char* password, Buf* said) {
     int in[2], out[2];
+    char program[PATH_MAX + 32];
+    if (!parts_program("user.pz", program, sizeof program)) return -1;
     if (pipe2(in, O_CLOEXEC) != 0) return -1;
     if (pipe2(out, O_CLOEXEC) != 0) { close(in[0]); close(in[1]); return -1; }
     pid_t pid = 0;
-    int problem = launch(&pid, host.kintsugictl, (char*[]){ (char*)host.kintsugictl, "web", "user", (char*)order, "--stdin", NULL },
+    int problem = launch(&pid, host.kintsugictl, (char*[]){ (char*)host.kintsugictl, program, "--", (char*)order, "--stdin", NULL },
                          NULL, NULL, (int[]){ in[0], out[1], STDERR_FILENO }, 3);
     close(in[0]);
     close(out[1]);

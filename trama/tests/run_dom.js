@@ -3,12 +3,13 @@
 // lo que solo se ve con un DOM, los campos, la rueda, el teclado, cuándo se
 // dibuja y que el DOM parcheado sea igual al dibujado de cero (dom_cases.js).
 //
-// uso: node run_dom.js [kintsugictl] [segundos del dibujo al azar]
+// uso: node run_dom.js [kintsugictl] [segundos del dibujo al azar] [kintsugi-web]
+// Con kintsugi-web prueba también una app exportada (`kintsugictl web --export`).
 // El navegador: TRAMA_BROWSER (la orden), o chromium, google-chrome, brave o el
 // flatpak com.brave.Browser. Sin ninguno sale con 77 (ctest: prueba saltada).
 
 import { execFileSync, spawn } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, extname, join, normalize, resolve } from "node:path";
@@ -35,7 +36,7 @@ function findBrowser() {
     } catch { return null; }
 }
 
-const TYPES = { ".js": "text/javascript", ".html": "text/html", ".css": "text/css" };
+const TYPES = { ".js": "text/javascript", ".html": "text/html", ".css": "text/css", ".svg": "image/svg+xml" };
 
 /** Sirve KintsugiWed en / y los programas compilados en /work/. */
 function serve() {
@@ -58,9 +59,15 @@ async function devtools(url) {
     await new Promise((ok, fail) => { ws.onopen = ok; ws.onerror = fail; });
     let n = 0;
     const waiting = new Map(), log = [];
+    // La página pide ratón y teclado de verdad: devtools({n, method, params}) (dom_cases.js).
+    const ask = async ({ n: asked, method, params }) => {
+        await send(method, params);
+        await send("Runtime.evaluate", { expression: `devtoolsDone(${Number(asked)})` });
+    };
     ws.onmessage = (m) => {
         const d = JSON.parse(m.data);
         if (d.id) waiting.get(d.id)?.(d);
+        else if (d.method === "Runtime.bindingCalled") ask(JSON.parse(d.params.payload));
         else if (d.method === "Runtime.consoleAPICalled") log.push(d.params.args.map((a) => a.value ?? a.description).join(" "));
         else if (d.method === "Runtime.exceptionThrown") log.push(`exception: ${d.params.exceptionDetails.exception?.description}`);
     };
@@ -91,7 +98,16 @@ async function finish(code) {
 try {
     // Los programas de las pruebas, compilados.
     cpSync(join(here, "dom"), work, { recursive: true });
-    for (const name of ["fields", "clicks", "wheel", "keys", "frames", "rows"]) execFileSync(cli, ["-i", `${name}.pz`], { cwd: work, stdio: "pipe" });
+    for (const name of ["fields", "clicks", "wheel", "mouse", "keys", "frames", "rows", "layout", "scrolls", "wrap"]) execFileSync(cli, ["-i", `${name}.pz`], { cwd: work, stdio: "pipe" });
+    // Una app exportada (kintsugictl web --export), en una subcarpeta y con un archivo suyo.
+    const host = process.argv[4];
+    if (host) {
+        mkdirSync(join(work, "exported"));
+        mkdirSync(join(work, "site"));
+        writeFileSync(join(work, "exported/dot.svg"), '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>');
+        writeFileSync(join(work, "exported/app.pz"), readFileSync(join(work, "clicks.pz"), "utf8").replace("<button", '<image src="dot.svg"/>\n            <button'));
+        execFileSync(host, [join(work, "exported/app.pz"), "--export", join(work, "site/app")], { stdio: "pipe", env: { ...process.env, KINTSUGI_CLI: cli } });
+    }
     server = await serve();
     const page = `http://127.0.0.1:${server.address().port}/trama/tests/dom/page.html`;
     const profile = join(work, "profile");
@@ -107,6 +123,8 @@ try {
     const target = await (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: "PUT" })).json();
     const tab = await devtools(target.webSocketDebuggerUrl);
     await tab.send("Runtime.enable");
+    await tab.send("Runtime.addBinding", { name: "devtools" });
+    await tab.send("Emulation.setFocusEmulationEnabled", { enabled: true });
     await tab.send("Emulation.setDeviceMetricsOverride", { width: 1000, height: 800, deviceScaleFactor: 1, mobile: false });
     await tab.send("Page.enable");
     await tab.send("Page.navigate", { url: page });
@@ -122,6 +140,25 @@ try {
         let bad = 0;
         for (const [name, problems] of results) {
             if (problems.length) { bad++; console.log(`FAIL: ${name}\n${problems.map((p) => `  ${p}`).join("\n")}`); } else console.log(`ok: ${name}`);
+        }
+        if (host) {
+            const from = tab.log.length;
+            await tab.send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/work/site/app/index.html` });
+            const click = `(async () => {
+                const wait = async (good) => { for (let i = 0; i < 100 && !good(); i++) await new Promise((r) => setTimeout(r, 50)); };
+                const count = () => [...document.querySelectorAll("*")].some((e) => !e.children.length && e.textContent.trim() === "1");
+                await wait(() => document.querySelector("img")?.naturalWidth > 0 && document.querySelector("[role=button],button"));
+                const drawn = document.querySelector("img")?.naturalWidth > 0;
+                document.querySelector("[role=button],button")?.click();
+                await wait(count);
+                return JSON.stringify([drawn, count(), document.getElementById("kintsugi-output")?.textContent ?? ""]);
+            })()`;
+            await sleep(500);
+            const got = (await tab.send("Runtime.evaluate", { expression: click, awaitPromise: true, returnByValue: true })).result?.result?.value;
+            const good = got === '[true,true,""]' && tab.log.length === from;
+            console.log(`${good ? "ok" : "FAIL"}: an exported app, its image and a click${good ? "" : ` ${got} ${tab.log.slice(from).join(" ")}`}`);
+            results.push(["exported", []]);
+            bad += !good;
         }
         console.log(`\n${results.length - bad} passed, ${bad} failed`);
         failed = bad > 0;

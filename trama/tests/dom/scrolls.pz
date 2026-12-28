@@ -1,0 +1,25 @@
+!# import "trama"
+// trama.scroll y stick="bottom" (run_dom.js).
+var lines = [];
+var i = 0;
+while (i < 40) { lines.push("line " + i); i += 1; }
+function add() { lines.push("line " + lines.length); lines = lines; }
+function add_down() { add(); trama.scroll("plain", "bottom"); }
+trama.scroll("plain", 50);
+function App() {
+    return <ui>
+        <row h-auto>
+            <button id="add" onClick={add}>add</button>
+            <button id="add_down" onClick={add_down}>add_down</button>
+            <button id="top" onClick={() => { trama.scroll("plain", "top"); }}>top</button>
+            <button id="px" onClick={() => { trama.scroll("plain", 120); }}>px</button>
+            <button id="none" onClick={() => { trama.scroll("nobody", "top"); }}>none</button>
+            <button id="wrong" onClick={() => { trama.scroll("plain", "middle"); }}>wrong</button>
+        </row>
+        <row w-full h-full>
+            <scroll id="plain" w-full h-full>{lines.map(l => <text>{l}</text>)}</scroll>
+            <scroll id="chat" stick="bottom" w-full h-full>{lines.map(l => <text>{l}</text>)}</scroll>
+        </row>
+    </ui>;
+}
+await trama.window(App, {title: "scrolls"});

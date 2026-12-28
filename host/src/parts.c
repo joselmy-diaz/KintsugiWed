@@ -14,7 +14,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#include "parts.h"   // FILES, PARTS_VERSION y GET_PROGRAM: cmake/parts.cmake
+#include "parts.h"   // FILES, PARTS_VERSION, GET_PROGRAM y USER_PROGRAM: cmake/parts.cmake
 
 #define FILE_COUNT (sizeof FILES / sizeof *FILES)
 
@@ -68,13 +68,23 @@ static void remove_tree(const char* path) {
     rmdir(path);
 }
 
+bool parts_program(const char* name, char* path, size_t size) {
+    bool get = strcmp(name, "get.pz") == 0;
+    const unsigned char* code = get ? GET_PROGRAM : USER_PROGRAM;
+    size_t length = get ? sizeof GET_PROGRAM : sizeof USER_PROGRAM;
+    if (snprintf(path, size, "%s/%s", host.work, name) >= (int)size) return false;
+    if (access(path, R_OK) == 0) return true;
+    FILE* f = fopen(path, "we");
+    bool ok = f && fwrite(code, 1, length, f) == length;
+    if (f && fclose(f) != 0) ok = false;
+    if (!ok) unlink(path);
+    return ok;
+}
+
 /** Ejecuta get.pz; en `said`, por qué no pudo. */
 static bool download(const char* part, const char* to, Buf* said) {
-    char program[PATH_MAX + 16];
-    snprintf(program, sizeof program, "%s/get.pz", host.work);
-    FILE* f = fopen(program, "we");
-    bool ok = f && fwrite(GET_PROGRAM, 1, sizeof GET_PROGRAM, f) == sizeof GET_PROGRAM;
-    if (f && fclose(f) != 0) ok = false;
+    char program[PATH_MAX + 32];
+    bool ok = parts_program("get.pz", program, sizeof program);
     int in[2], out[2];
     if (!ok || pipe2(in, O_CLOEXEC) != 0) return false;
     if (pipe2(out, O_CLOEXEC) != 0) { close(in[0]); close(in[1]); return false; }

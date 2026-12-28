@@ -1,7 +1,7 @@
 // Notas con usuarios. El mismo programa en una ventana, en el navegador y en una web pública:
 //   kintsugictl app.pz
-//   kintsugi-web app.pz --open
-//   kintsugi-web --site site.pz
+//   kintsugictl web app.pz --open
+//   kintsugictl web --site site.pz
 // Para las dos últimas, antes, una vez: kintsugictl module allow notes.pz
 !# import "trama"
 !# connect "./notes.pz" in notes

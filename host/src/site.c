@@ -43,6 +43,8 @@ struct Site {
     Page* not_found;
     List files, api, redirects, headers, domains;   // {ruta, carpeta}, {método, ruta, clave}, {de, a}, {nombre, valor}, {nombre}
     Buf themes;              // JSON
+    char** theme_files;      // hasta NULL
+    int64_t since;           // cuándo se leyó (reload_clock)
 };
 
 static char *site_file, *site_dir, *main_file;
@@ -51,6 +53,7 @@ static pthread_mutex_t site_lock = PTHREAD_MUTEX_INITIALIZER;   // current, look
 static Site* current;
 static int64_t look_again;   // mirar si cambió algún .pz: en cada petición, salvo que cueste
 static uint64_t seen;
+static bool stale;           // cambió un archivo de fuera de la carpeta, que look() no ve
 static pthread_mutex_t turn = PTHREAD_MUTEX_INITIALIZER;        // worker
 static Worker worker;
 static atomic_int waiting;
@@ -82,6 +85,8 @@ void site_release(Site* s) {
     list_free(&s->files); list_free(&s->api); list_free(&s->redirects); list_free(&s->headers); list_free(&s->domains);
     free(s->problem); free(s->title); free(s->description); free(s->lang); free(s->head); free(s->icon);
     buf_free(&s->themes);
+    for (char** f = s->theme_files; f && *f; f++) free(*f);
+    free(s->theme_files);
     free(s);
 }
 
@@ -244,7 +249,11 @@ static void setting(Site* s, char* line) {
             char* file = find(s, f[1], "theme", false);
             if (file && read_file(file, &conf)) buf_json(&s->themes, conf.data ? conf.data : "");
             buf_free(&conf);
-            free(file);
+            size_t n = 0;
+            while (s->theme_files && s->theme_files[n]) n++;
+            s->theme_files = must(realloc(s->theme_files, (n + 2) * sizeof *s->theme_files));
+            s->theme_files[n] = file;
+            s->theme_files[n + 1] = NULL;
         } else {   // es JSON; "<" solo puede estar en un texto
             for (const char* c = f[1]; *c; c++) if (*c == '<') buf_text(&s->themes, "\\u003c"); else buf_add(&s->themes, c, 1);
         }
@@ -281,6 +290,7 @@ static Site* start(void) {
     Site* s = must(calloc(1, sizeof *s));
     atomic_init(&s->refs, 1);
     s->port = -1;
+    s->since = reload_clock();
     s->title = copy("Kintsugi"); s->description = copy(""); s->lang = copy("en"); s->head = copy("");
     worker_stop(&worker);
     worker_mark(&worker);
@@ -348,13 +358,15 @@ static void restart(uint64_t sum) {
     Site* old = current;
     current = fresh;
     seen = sum;
+    stale = false;
     pthread_mutex_unlock(&site_lock);
     site_release(old);
 }
 
 Site* site_now(void) {
     pthread_mutex_lock(&site_lock);
-    bool time = !current || clock_ms() >= look_again;
+    bool time = !current || stale || clock_ms() >= look_again;
+    bool old = stale;
     uint64_t before = seen;
     pthread_mutex_unlock(&site_lock);
     uint64_t sum = 0;
@@ -367,10 +379,10 @@ Site* site_now(void) {
         look_again = now + (now - began) * 20;   // una carpeta enorme: el 5 % del tiempo, como mucho
         pthread_mutex_unlock(&site_lock);
     }
-    if (time && sum != before) {
+    if (time && (old || sum != before)) {
         pthread_mutex_lock(&turn);
         pthread_mutex_lock(&site_lock);
-        bool done = current && seen == sum;   // otro ya lo hizo
+        bool done = current && seen == sum && !stale;   // otro ya lo hizo
         pthread_mutex_unlock(&site_lock);
         if (!done) restart(sum);
         pthread_mutex_unlock(&turn);
@@ -380,6 +392,13 @@ Site* site_now(void) {
     atomic_fetch_add(&s->refs, 1);
     pthread_mutex_unlock(&site_lock);
     return s;
+}
+
+/** Cambió algo que la página de `since` no tiene. */
+static void site_changed(int64_t since) {
+    pthread_mutex_lock(&site_lock);
+    stale = stale || (current && current->since <= since);
+    pthread_mutex_unlock(&site_lock);
 }
 
 static bool build(Page* p);
@@ -430,6 +449,7 @@ void site_print(void) {
         printf("  http://127.0.0.1:%d%s  %s\n", host.port, s->pages[i].pattern, s->pages[i].program.file + strlen(site_dir) + 1);
     site_release(s);
     if (was_public) printf("Public: anyone who can reach that port enters, without a key\n");
+    if (was_public && host.reload) printf("Reload: the pages load again when a file changes, and they show the errors: not for publishing\n");
 }
 
 // ---------------------------------------------------------------- contestar
@@ -514,13 +534,21 @@ static void give_page(int fd, const Request* r, const Site* s, int status, const
 static void nothing_there(int fd, const Request* r, const Site* s) {
     give_page(fd, r, s, 404, "Not found", "<main><h1>Not found</h1><p><a href=\"/\">Home</a></main>");
 }
-static void give_problem(int fd, const Request* r, const Site* s, const char* title, const char* text) {
+/** Lo que lleva una página del sitio para volver a cargarse. page: la suya, o NULL. */
+static void again(Buf* b, const Site* s, const Page* page) {
+    Buf address = { 0 };
+    buf_printf(&address, "%s/_reload", page ? page->program.url : "");
+    reload_script(b, address.data, s->since);
+    buf_free(&address);
+}
+static void give_problem(int fd, const Request* r, const Site* s, const Page* page, const char* title, const char* text) {
     Buf b = { 0 };
     buf_text(&b, "<main><h1>");
     buf_html(&b, title);
     buf_text(&b, "</h1><pre>");
-    buf_html(&b, was_public ? "" : text);   // a quien la visita no se le cuenta
+    buf_html(&b, was_public && !host.reload ? "" : text);   // a quien la visita no se le cuenta
     buf_text(&b, "</pre></main>");
+    again(&b, s, page);
     give_page(fd, r, s, 500, title, b.data);
     buf_free(&b);
 }
@@ -714,7 +742,7 @@ static bool build(Page* p) {
 }
 
 static void give_program(int fd, const Request* r, const Site* s, Page* p, int status, const Params* params, const Session* session) {
-    if (!build(p)) { give_problem(fd, r, s, p->title, p->error.data); return; }
+    if (!build(p)) { give_problem(fd, r, s, p, p->title, p->error.data); return; }
     Buf args = { 0 };
     buf_text(&args, "[");
     for (size_t i = 0; i < params->count; i++) {
@@ -722,9 +750,12 @@ static void give_program(int fd, const Request* r, const Site* s, Page* p, int s
         json_part(&args, params->value[i], params->len[i]);
     }
     buf_text(&args, "]");
+    Buf more = { 0 };
+    again(&more, s, p);
     char* headers = headers_with(s, "");
-    program_with(fd, r, &(Look){ status, p->title, s->lang, p->description, p->head, headers, s->icon != NULL }, &p->program, args.data, s->themes.data, session);
+    program_with(fd, r, &(Look){ status, p->title, s->lang, p->description, p->head, headers, s->icon != NULL }, &p->program, args.data, s->themes.data, more.data, session);
     free(headers);
+    buf_free(&more);
     buf_free(&args);
 }
 
@@ -736,15 +767,20 @@ static bool give_file(int fd, const Request* r, const Site* s, const char* dir, 
     return ok;
 }
 
+/** La página de /_page/N/..., o NULL. */
+static Page* page_of(const Site* s, const char* path) {
+    if (strncmp(path, "/_page/", 7) != 0) return NULL;
+    const char *number = path + 7, *rest = strchr(number, '/');
+    size_t digits = strspn(number, "0123456789");
+    if (!rest || !digits || digits > 5 || number + digits != rest) return NULL;
+    if (strncmp(number, "404/", 4) == 0) return s->not_found;
+    return (size_t)atoi(number) < s->page_count ? &s->pages[atoi(number)] : NULL;
+}
+
 // /_page/N/...: el programa de una página, sus módulos y lo que pide al lado, que solo sale de `files`.
 static void page_part(int fd, Request* r, const Site* s, const Session* session) {
-    const char *number = r->path + 7, *rest = strchr(number, '/');
-    size_t digits = strspn(number, "0123456789");
-    Page* p = NULL;
-    if (rest && digits && digits < 6 && number + digits == rest) {
-        if (strncmp(number, "404/", 4) == 0) p = s->not_found;
-        else if ((size_t)atoi(number) < s->page_count) p = &s->pages[atoi(number)];
-    }
+    const char* rest = strchr(r->path + 7, '/');
+    Page* p = page_of(s, r->path);
     if (!p) { nothing_there(fd, r, s); return; }
     rest++;
     if (strncmp(rest, "_module/", 8) == 0 && strcmp(r->method, "POST") == 0) {
@@ -775,12 +811,12 @@ static void page_part(int fd, Request* r, const Site* s, const Session* session)
 static void answer(int fd, Request* r, const Site* s, const Session* session) {
     if (s->problem) {
         fprintf(stderr, "the site: %s\n", s->problem);
-        give_problem(fd, r, s, "The site has a problem", s->problem);
+        give_problem(fd, r, s, NULL, "The site has a problem", s->problem);
         return;
     }
     if (s->public != was_public) {
         fprintf(stderr, "the site: `public` changed; restart the server to apply it\n");
-        give_problem(fd, r, s, "The site has a problem", "`public` changed: restart the server");
+        give_problem(fd, r, s, NULL, "The site has a problem", "`public` changed: restart the server");
         return;
     }
     if (strncmp(r->path, "/_page/", 7) == 0) { page_part(fd, r, s, session); return; }
@@ -810,8 +846,27 @@ static void answer(int fd, Request* r, const Site* s, const Session* session) {
     give_program(fd, r, s, s->not_found, 404, &params, session);
 }
 
+// /_reload y /_page/N/_reload. El sitio no se guarda mientras se espera: mañana es otro.
+static void wait_again(int fd, const Request* r, Site* s) {
+    const Page* p = page_of(s, r->path);
+    char *program = p ? copy(p->program.file) : NULL, **themes = NULL;
+    size_t n = 0;
+    while (s->theme_files && s->theme_files[n]) n++;
+    themes = must(calloc(n + 1, sizeof *themes));
+    for (size_t i = 0; i < n; i++) themes[i] = copy(s->theme_files[i]);
+    site_release(s);
+    reload_answer(fd, r, program, site_file, (const char* const*)themes, site_changed);
+    for (size_t i = 0; i < n; i++) free(themes[i]);
+    free(themes);
+    free(program);
+}
+
 void site_answer(int fd, Request* r, const Session* session) {
     Site* s = site_now();
+    if (reload_on() && (strcmp(r->path, "/_reload") == 0 || (strncmp(r->path, "/_page/", 7) == 0 && ends_with(r->path, "/_reload")))) {
+        wait_again(fd, r, s);
+        return;
+    }
     answer(fd, r, s, session);
     site_release(s);
 }

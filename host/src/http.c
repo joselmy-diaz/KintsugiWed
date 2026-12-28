@@ -66,9 +66,12 @@ bool headers_have(const char* headers, const char* name) {
     return false;
 }
 
+#define OPEN SIZE_MAX   // sin tamaño: acaba al cerrar
+
 static bool send_head(int fd, int status, const char* type, const char* csp, const char* headers, size_t len) {
     Buf head = { 0 };
-    buf_printf(&head, "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nConnection: close\r\n%s", status, status_text(status), type, len, headers);
+    buf_printf(&head, "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nConnection: close\r\n%s", status, status_text(status), type, headers);
+    if (len != OPEN) buf_printf(&head, "Content-Length: %zu\r\n", len);
     const char* usual[][2] = { { "Cache-Control", "no-store" }, { "X-Content-Type-Options", "nosniff" }, { "Referrer-Policy", "no-referrer" },
         { "Content-Security-Policy", csp ? csp : "frame-ancestors 'none'; connect-src http: https: data: blob:" } };
     for (size_t i = 0; i < 4; i++) if (!headers_have(headers, usual[i][0])) buf_printf(&head, "%s: %s\r\n", usual[i][0], usual[i][1]);
@@ -81,6 +84,9 @@ static bool send_head(int fd, int status, const char* type, const char* csp, con
 void respond(int fd, const Request* r, int status, const char* type, const char* csp, const char* headers, const void* body, size_t len) {
     if (send_head(fd, status, type, csp, headers, len) && !(r && strcmp(r->method, "HEAD") == 0)) send_all(fd, body, len);
 }
+
+// X-Accel-Buffering: que nginx, si está delante, no se guarde lo que llega.
+bool respond_open(int fd, const char* type) { return send_head(fd, 200, type, NULL, "X-Accel-Buffering: no\r\n", OPEN); }
 
 // Un archivo se puede guardar, al revés que las páginas y lo que contestan los módulos.
 // Con su ETag, volver a pedirlo es un 304 sin cuerpo. Una imagen se enseña además

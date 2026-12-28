@@ -1,0 +1,10 @@
+wrap true
+stick true
+wrap=yes false
+stick=top false
+stick in a column false
+wrap in an input false
+md:stick false
+md:wrap false
+true true true
+false false false false false false

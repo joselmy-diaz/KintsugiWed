@@ -66,8 +66,8 @@ function fetchWith(answers) {
 }
 
 /** kbc: su dirección; modules: {nombre: dirección}, los que ejecuta el servidor; args: los primeros de args();
- *  themes: los del sitio; answers: lo que ya pidió el servidor; version: la de la app instalada, para no volver a preguntar por sus imágenes; ahead: bajar también lo que no usa este programa pero sí otros (la portada). ?theme= y ?arg= salen de la barra. */
-export async function start({ kbc, args = [], modules, themes, answers, version, ahead = false }) {
+ *  themes: los del sitio; answers: lo que ya pidió el servidor; version: la de la app instalada, para no volver a preguntar por sus imágenes; lines: si hay un .map con las líneas; ahead: bajar también lo que no usa este programa pero sí otros (la portada). ?theme= y ?arg= salen de la barra. */
+export async function start({ kbc, args = [], modules, themes, answers, version, lines = true, ahead = false }) {
     const params = new URLSearchParams(location.search);
     const base = new URL(kbc, location.href), theme = siteTheme(themes);
     const urls = new Recent(1024);   // la de cada icono se pregunta en cada dibujo
@@ -101,7 +101,7 @@ export async function start({ kbc, args = [], modules, themes, answers, version,
     try {
         // El programa y, a la vez, las líneas para los errores (NOMBRE.kbc.map, si kintsugictl lo dejó).
         const [response, map] = await Promise.all([fetch(base),
-            fetch(new URL(`${base.href}.map`)).then((r) => (r.ok ? r.text() : null), () => null)]);
+            lines ? fetch(new URL(`${base.href}.map`)).then((r) => (r.ok ? r.text() : null), () => null) : null]);
         if (!response.ok) throw new Error(`${kbc}: ${response.status} ${response.statusText}`);
         const code = await response.arrayBuffer();
         Object.assign(vm.plugins, await pluginsNamed(code, OPTIONAL));

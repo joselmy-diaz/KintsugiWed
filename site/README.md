@@ -4,7 +4,7 @@ El sitio entero se escribe en Kintsugi: las páginas, su configuración y las
 funciones que corren en el servidor.
 
 ```sh
-kintsugi-web --site site/example/site.pz --open
+kintsugictl web --site site/example/site.pz --open
 ```
 
 `site.pz` es un programa normal que da un objeto `site`:
@@ -24,7 +24,9 @@ var site = {
 };
 ```
 
-Los cambios en los `.pz` se ven al recargar la página, sin reiniciar. `port`,
+Al guardar un `.pz` o el `.conf` del tema, la página abierta se carga sola, en la misma ruta; si hay un error, lo enseña
+y vuelve al arreglarlo. Con `public: true` hay que pedirlo, solo para trabajar en él: `kintsugictl web --site site.pz --reload`
+(`host/README.md`). `port`,
 `public`, `apps` y `hours` solo se leen al arrancar; si `public` cambia, el
 sitio deja de contestar hasta que lo reinicies.
 

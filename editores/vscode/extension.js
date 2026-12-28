@@ -78,7 +78,7 @@ const VM = {
     modules: ['', 'Loaded modules: [{name, plugin, functions}]'],
     functions: ['module', 'Functions of a module: [{name, description, args}] (null if it does not exist)'],
     has: ['"module.function"', 'true if the function exists: vm.has("console.log"), vm.has("print")'],
-    state: ['', 'Live state: stack_depth, call_depth, pending_waiters, vm_tasks, workers, waiters_active, memory_kb, jit_loops...'],
+    state: ['', 'Live state: stack_depth, call_depth, pending_waiters, vm_tasks, workers, waiters_active, memory_kb, objects, jit_loops...'],
     run: ['code, {timeout, window, dir}', 'Runs Kintsugi code in another process: a waiter with {ok, output, code, timed_out}'],
     memory: ['"name"', 'Root memory of this process: vm.memory() = [{name, type}]; vm.memory("name") = that value (not in installed scripts)'],
     memory_set: ['"name", value', 'Put a value in the root memory of this process; true if it worked'],
@@ -185,7 +185,7 @@ const WINDOW_OPTIONS = {
     title: 'Window title',
     width: 'Width in pixels (without width and height it opens maximized)',
     height: 'Height in pixels',
-    theme: 'Theme of the app: a preset ("nord", "light"...) or a .conf file. The user\'s theme (trama theme) wins over it',
+    theme: 'Theme of the app: a preset ("nord", "light"...) or a .conf file. The user\'s theme (kintsugictl theme) wins over it',
     frames: 'Close after N frames (tests)',
     capture: 'Save a PNG of the last frame',
     x: 'Where to open the window on the desktop (with y)',
@@ -260,7 +260,7 @@ const METHODS = {
     toFixed: ['digits', 'number', 'Text with that many decimals'],
 };
 
-const EVENTS = ['onClick', 'onhover', 'onwheel', 'onmousedown', 'onmouseup', 'onkeydown', 'onkeyup', 'onkey'];
+const EVENTS = ['onClick', 'onhover', 'onwheel', 'onmousedown', 'onmouseup', 'onmousemove', 'onkeydown', 'onkeyup', 'onkey'];
 const PADDING = ['padding', 'padding-top', 'padding-right', 'padding-bottom', 'padding-left'];
 // Lo que tiene toda caja (MARKUP_BOX_ATTRIBUTES en Trama/src/markup.c).
 const BOX = ['background', ...PADDING, 'radius', 'border', 'border-width', 'shadow', 'shadow-color'];

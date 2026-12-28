@@ -1,6 +1,6 @@
 # Módulos: la parte de un programa que corre en este equipo
 
-Un programa abierto con `kintsugi-web app.pz` corre entero en el navegador, donde no
+Un programa abierto con `kintsugictl web app.pz` corre entero en el navegador, donde no
 hay archivos. Lo que necesita de este equipo lo pide a un módulo:
 
 ```js
@@ -22,7 +22,7 @@ El ejemplo entero, con subir un archivo: `example/files.pz`.
 
 ```sh
 kintsugictl module allow modules/example/folder.pz   # una vez: enseña qué pide
-kintsugi-web modules/example/files.pz --open
+kintsugictl web modules/example/files.pz --open
 ```
 
 - Un proceso por módulo, que comparten las páginas: sus variables valen para todas
@@ -56,7 +56,7 @@ hace lo que tú puedes hacer, con todos los plugins y sin Landlock. Hacen falta 
 
 ```sh
 kintsugictl module allow computer.pz
-kintsugi-web main.pz --computer --open
+kintsugictl web main.pz --computer --open
 ```
 
 Quien tenga el enlace puede entonces todo lo que tú. Lo usan Kintsugi Settings

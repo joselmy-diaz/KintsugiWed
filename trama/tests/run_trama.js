@@ -17,6 +17,7 @@ import { VM } from "../../vm/src/index.js";
 import { kintsugictl } from "../../vm/tests/paths.js";
 import trama from "../src/index.js";
 import { BASE_CSS, renderHtml, RenderMemory } from "../src/render.js";
+import { ansiPieces } from "../src/ansi.js";
 import { buildDocument } from "../src/document.js";
 import { changeTree, randomSource, randomTree, toNode } from "./random_tree.js";
 import { staticHtml } from "../src/static.js";
@@ -436,6 +437,30 @@ async function fieldsTest() {
     return problems;
 }
 
+// <text ansi>: los estilos, lo que los quita y el cursor del plugin terminal.
+function ansiTest() {
+    const problems = [], theme = new Theme();
+    const read = (text) => ansiPieces(theme, text.replaceAll("^", "\x1b[")).map((p) => p.text + ["bold", "dim", "italic", "underline", "inverse", "strike"]
+        .filter((name) => p[name]).map((name) => `+${name}`).join("") + (p.color ? `/${p.color.slice(0, 3)}` : "") + (p.cursor ? `#${p.cursor}` : "")).join(" ");
+    const cases = [
+        ["^1;2ma^22;3mb^23;4mc^24;7;9md^27;29me", "a+bold+dim b+italic c+underline d+inverse+strike e"],
+        ["^4:3ma^4:0mb^21mc^0md", "a+underline b c+underline d"],
+        ["^38:5:196ma^38:2:1:2:3mb^38:2::4:5:6;1mc^39;58;5;4md", "a/255,0,0 b/1,2,3 c+bold/4,5,6 d+bold"],
+        ["^38;2;1;2;3;3ma^38;5mb^0;48;2;1;2;3mc", "a+italic/1,2,3 b+italic/1,2,3 c"],
+        ["a^?8801;3hb^3mc^?8801ld^?8801;9he^?25hf", "a b#3 c+italic#3 d+italic e+italic f+italic"],
+    ];
+    for (const [text, want] of cases) if (read(text) !== want) problems.push(`  ${text}: ${read(text)}, not ${want}`);
+    const spans = (text) => [...renderHtml(buildDocument(toNode({ tag: "ui", attrs: new Map(), text: null, children: [{ tag: "text", attrs: new Map([["ansi", true]]),
+        children: [], text: text.replaceAll("^", "\x1b[") }] })), { theme, width: 900, value: () => "" }).html.matchAll(/<span style="([^"]*)">([^<]*)<\/span>/g)].map((m) => `${m[2]} ${m[1]}`);
+    const css = (text, pattern) => { if (!pattern.test(spans(text).join("|"))) problems.push(`  the CSS of ${text}: ${spans(text).join("|")}`); };
+    css("^1;3;4;9ma", /^a font-weight:700;font-style:italic;text-decoration:underline line-through;$/);
+    css("^2ma", /^a color:rgba\([\d,]+,0\.6\);$/);
+    css("^?8801;1ha^?8801l", /^a color:rgba\([^)]*\);background:rgba\([^)]*\);$/);
+    css("^?8801;3ha^?8801lb", /^a box-shadow:inset 2px 0 rgba\([^)]*\);$/);
+    if (spans("^7;31ma")[0] !== spans("^31m^?8801;1ha")[0]) problems.push("  a block cursor is not like the inverse");
+    return problems;
+}
+
 // Una vista que lee del demonio se rehace sola cuando llega el dato, sin eventos.
 async function daemonTest() {
     const problems = [];
@@ -560,7 +585,7 @@ try {
     cpSync(src, work, { recursive: true });
     const tests = [...SCRIPTS.map((n) => [n, () => scriptTest(n)]), ["events", eventsTest], ["html", htmlTest], ["static", staticTest], ["theme file", themeFileTest],
         ["styles", stylesTest], ["motion", motionTest],
-        ["browser routes", routesTest], ["fields", fieldsTest], ["daemon", daemonTest], ["types", typesTest], ["memory", memoryTest], ["known attributes", knownTest], ["canvas points", canvasTest]];
+        ["browser routes", routesTest], ["fields", fieldsTest], ["ansi", ansiTest], ["daemon", daemonTest], ["types", typesTest], ["memory", memoryTest], ["known attributes", knownTest], ["canvas points", canvasTest]];
     for (const [name, fn] of tests) {
         let problems;
         try {

@@ -1,5 +1,5 @@
 // Una página web entera en Kintsugi:
-//   kintsugi-web --site site/example/site.pz
+//   kintsugictl web --site site/example/site.pz
 !# import "fs"
 !# export site
 

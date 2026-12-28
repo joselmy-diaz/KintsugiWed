@@ -1,0 +1,47 @@
+!# import "trama"
+// Los tamaños que en la ventana salen igual (Trama/tests/shrink_test.c), uno
+// por caso: args()[0] (run_dom.js).
+var kind = args()[0];
+var text = "";
+var lines = [];
+var i = 0;
+while (i < 100) { lines.push("line " + i); i += 1; }
+function Lines() { return <column h-auto w-full>{lines.map(l => <text>{l}</text>)}</column>; }
+function App() {
+    if (kind == "row") { return <ui flex-row><column w-60><text>side</text></column><scroll id="s" w-full h-full><Lines/></scroll></ui>; }
+    if (kind == "nested") {
+        return <ui><text>top</text><row id="r" w-full h-full><row w-full h-full><scroll id="s" w-full h-full><Lines/></scroll></row></row></ui>;
+    }
+    if (kind == "inside") {
+        return <ui flex-row><scroll id="out" flex-row w-full h-full><scroll id="s" w-full h-full><Lines/></scroll></scroll></ui>;
+    }
+    if (kind == "limits") {
+        return <ui flex-row><scroll id="s" w-full h-full max-h-40><Lines/></scroll></ui>;
+    }
+    // La fila mide lo que lo de dentro: el <scroll> no puede quedarse en nada.
+    if (kind == "auto") {
+        return <ui><row id="r" h-auto w-full><column w-10 height="50"/><scroll id="s" w-full h-full><column width="20" height="200"/></scroll></row></ui>;
+    }
+    if (kind == "cells") { return <ui><grid columns="2" w-full><scroll id="s" w-full h-full><column width="20" height="200"/></scroll></grid></ui>; }
+    // Un contenedor sin <scroll> no baja de lo que tiene dentro.
+    if (kind == "content") { return <ui><scroll id="s" w-full h-full><column id="a" w-full h-full><Lines/></column><text id="b">bottom</text></scroll></ui>; }
+    if (kind == "wide") {
+        return <ui><row id="r" w-full><column id="a" w-full><text>some words here</text></column><column id="b" w-full><rect width="700" height="50"/></column></row></ui>;
+    }
+    if (kind == "zero") {
+        return <ui><row id="r" w-full><column id="a" w-full><text>some words here</text></column><column w-full min-w-0><column id="b" w-full min-w-0><rect width="700" height="50"/></column></column></row></ui>;
+    }
+    if (kind == "low") { return <ui><column id="a" w-full h-full min-h-0><Lines/></column><text id="b" height="30">bottom</text></ui>; }
+    if (kind == "fields") {
+        return <ui><row id="r" width="448" gap-4>
+            <column id="a" w-full><input id="x" w-full bind={text}/><input type="range" w-full bind={text}/></column>
+            <column id="b" w-full><row w-full><input id="y" w-full bind={text}/></row><textarea w-full bind={text}/></column>
+        </row></ui>;
+    }
+    if (kind == "narrow") {
+        return <ui><column w-full><input id="x" w-full max-w-[100] bind={text}/><input id="y" w-full bind={text}/></column>
+            <column id="a" w-auto h-auto><input id="z" bind={text}/></column></ui>;
+    }
+    return <ui/>;
+}
+await trama.window(App, {title: "layout"});
