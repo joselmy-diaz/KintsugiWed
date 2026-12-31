@@ -47,12 +47,22 @@ function drawCanvases(root, view) {
         if (!g) continue;
         g.setTransform(ratio, 0, 0, ratio, 0, 0);
         g.clearRect(0, 0, w, h);
-        const p = view.canvasPoints(box.getAttribute("data-canvas"));
+        const id = box.getAttribute("data-canvas"), l = view.canvasPoints(id, "lines"), p = view.canvasPoints(id);
         const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+        const color = (rgb, alpha) => {
+            const c = Math.trunc(num(rgb)) & 0xffffff;
+            return `rgba(${c >> 16},${(c >> 8) & 255},${c & 255},${Math.min(1, Math.max(0, num(alpha)))})`;
+        };
+        for (let i = 0; i + 6 < l.length; i += 7) {
+            g.strokeStyle = color(l[i + 5], l[i + 6]);
+            g.lineWidth = Math.max(0.5, num(l[i + 4]));
+            g.beginPath();
+            g.moveTo(num(l[i]), num(l[i + 1]));
+            g.lineTo(num(l[i + 2]), num(l[i + 3]));
+            g.stroke();
+        }
         for (let i = 0; i + 4 < p.length; i += 5) {
-            const rgb = Math.trunc(num(p[i + 3])) & 0xffffff;
-            const alpha = Math.min(1, Math.max(0, num(p[i + 4])));
-            g.fillStyle = `rgba(${rgb >> 16},${(rgb >> 8) & 255},${rgb & 255},${alpha})`;
+            g.fillStyle = color(p[i + 3], p[i + 4]);
             g.beginPath();
             g.arc(num(p[i]), num(p[i + 1]), Math.max(0, num(p[i + 2])), 0, Math.PI * 2);
             g.fill();
@@ -251,6 +261,24 @@ export function mountDom(container, view, options = {}) {
         if (el.dataset?.stick) el.tramaUp = el.scrollHeight - el.clientHeight - el.scrollTop > 1.5;
     }, { capture: true, passive: true });
     on(root, "load", stick, { capture: true });   // una imagen que llega alarga lo de dentro
+    // onend: a una ventana del final, una vez por cada alto de lo de dentro (tramaTold).
+    let endsAsked = false;
+    const ends = () => {
+        if (endsAsked) return;
+        endsAsked = true;
+        requestAnimationFrame(() => {
+            endsAsked = false;
+            for (const el of root.querySelectorAll('.s[data-ev~="onend"]')) {
+                const height = el.scrollHeight, view = el.clientHeight;
+                // Con lazy, el alto cambia al acercarse a cada hijo: cuenta cuántos elementos hay.
+                const has = el.matches("[data-lazy]") || el.querySelector("[data-lazy]") ? `n${el.getElementsByTagName("*").length}` : height;
+                if (height - view - el.scrollTop > view) el.tramaTold = null;   // se alejó: otra vez, al volver
+                else if (view > 0 && el.tramaTold !== has) { el.tramaTold = has; send("onend", [Number(el.dataset.n)]); }
+            }
+        });
+    };
+    on(root, "scroll", ends, { capture: true, passive: true });
+    on(root, "load", ends, { capture: true });
     const apply = () => {
         const focused = root.contains(document.activeElement) ? document.activeElement : null;
         motion.before(gestures.busy);
@@ -261,6 +289,7 @@ export function mountDom(container, view, options = {}) {
         // Mover un elemento en el DOM le quita el foco.
         if (focused?.isConnected && document.activeElement !== focused) focused.focus();
         stick();
+        ends();
         keys.update();
         drawCanvases(root, view);
         for (const video of root.querySelectorAll("video[data-autoplay]")) {
@@ -331,6 +360,8 @@ export function mountDom(container, view, options = {}) {
             if (e.ctrlKey || e.metaKey || e.shiftKey) return;   // en otra pestaña: del navegador
             // Con onClick manda el programa; href es para cuando no hay JavaScript.
             for (let el = e.target; el; el = el === link ? null : el.parentElement) if (el.matches('[data-ev~="onClick"]')) e.preventDefault();
+            // Una dirección de este mismo programa: se cambia de ruta sin cargar otra página.
+            if (!e.defaultPrevented && !e.altKey && view.routes?.follows(new URL(link.href))) e.preventDefault();
         }
         pointer(e, "onClick");
     });
@@ -444,6 +475,7 @@ export function mountDom(container, view, options = {}) {
         observer = new ResizeObserver(() => {
             view.resize(Math.round(root.clientWidth));
             stick();
+            ends();
             drawCanvases(root, view);
             clearTimeout(timer);
             timer = setTimeout(() => send("resize", []), 150);

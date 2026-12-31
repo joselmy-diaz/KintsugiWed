@@ -1,5 +1,7 @@
 # Kintsugi en la web
 
+![KintsugiWed](docs/preview.png)
+
 Los programas de Kintsugi en el navegador: la VM, lo que dibuja y un servidor pequeño para probarlos.
 
 | Carpeta | Qué es | Estado |
@@ -36,3 +38,8 @@ kintsugictl web app.pz --export folder      # archivos para cualquier servidor w
 
 Compila al abrir la página, y al guardar el programa la página se carga sola. Es para esta máquina, no para publicar:
 [`host/README.md`](host/README.md).
+
+## Licencia
+
+Gratis para uso personal, estudio y organizaciones sin ánimo de lucro ([PolyForm Noncommercial 1.0.0](LICENSE)). Una
+empresa, o cualquier uso comercial, necesita una [licencia de pago](COMMERCIAL-LICENSE.md).

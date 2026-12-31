@@ -88,7 +88,7 @@ function routesOf(vm) {
     let routes = allRoutes.get(vm.life);
     if (!routes) {
         const page = vm.host.page !== undefined ? vm.host.page : vm.host.mount !== null && globalThis.document ? globalThis.window : null;
-        routes = new Routes(envValue(vm, "KINTSUGI_ROUTE"), page, (message) => vm.log("ERROR", message));
+        routes = new Routes(envValue(vm, "KINTSUGI_ROUTE"), page, (message) => vm.log("ERROR", message), vm.host.routes ?? null);
         allRoutes.set(vm.life, routes);
     }
     return routes;
@@ -147,7 +147,8 @@ export function openView(vm, args, screen, name, layer = null) {
     const onframe = option(options, "onframe");
     const maxFps = Number(option(options, "max_fps")) || 0;
     const title = option(options, "title");
-    if (typeof title === "string" && globalThis.document && container) globalThis.document.title = title;
+    // El que mandó el servidor es el de esta ruta (`meta`): vale hasta que se vaya a otra.
+    if (typeof title === "string" && globalThis.document && container && !vm.host.titled) globalThis.document.title = title;
 
     let dom = null;
     let tramaView;
@@ -169,7 +170,10 @@ export function openView(vm, args, screen, name, layer = null) {
         return fail(e.message);
     }
 
-    const stopRoutes = routes.listen(() => tramaView.refresh());
+    const stopRoutes = routes.listen(() => {
+        if (vm.host.titled && typeof title === "string") globalThis.document.title = title;
+        tramaView.refresh();
+    });
     // Sin tema propio, sigue al de la página (claro y oscuro).
     const follows = option(options, "theme") === null && host.watchTheme;
     const stopTheme = follows ? host.watchTheme((spec) => {

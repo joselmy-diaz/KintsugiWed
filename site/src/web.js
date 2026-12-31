@@ -1,10 +1,11 @@
 // El módulo `web` para los programas de una página:
 //   !# import "web"
 //   web.go("/notes")        ir a otra página o sitio
+//   web.title("Una nota")   el título de la pestaña
 //   web.address()           {path, query: {q: "x"}, host}
 //   web.theme()             "light" o "dark": el que se ve (con theme: {light, dark} en site.pz)
 //   web.theme("dark")       lo cambia y lo recuerda; "auto", el del navegador
-// Dentro de una página, las rutas son trama.go (la parte de detrás de #).
+// Dentro de una página, las rutas son trama.go.
 
 import { toValue } from "../../vm/src/values.js";
 
@@ -26,6 +27,11 @@ export default {
         address: (ctx) => {
             const at = place(ctx);
             return toValue({ path: decodeURI(at.pathname), query: Object.fromEntries(new URLSearchParams(at.search)), host: at.host });
+        },
+        title: (ctx, [text]) => {
+            if (typeof text !== "string") { ctx.vm.log("ERROR", "web.title: give a text"); return false; }
+            if (globalThis.document) globalThis.document.title = text;
+            return true;
         },
         theme: (ctx, [name = null]) => {
             if (name !== null && !["light", "dark", "auto"].includes(name)) { ctx.vm.log("ERROR", 'web.theme: give "light", "dark" or "auto"'); return null; }

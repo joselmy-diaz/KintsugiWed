@@ -22,11 +22,11 @@ import { registeredPlugins } from "./plugins/core.js";
 export const OP = Object.freeze({
     PUSH_NULL: 0x00, PUSH_OBJ: 0x01, POP: 0x03, DUP2: 0x04,
     ADD: 0x10, SUB: 0x11, MUL: 0x12, DIV: 0x13, MOD: 0x14, NEG: 0x15, NOT: 0x16,
-    EQ: 0x17, NEQ: 0x18, LT: 0x19, GT: 0x1a, LTE: 0x1b, GTE: 0x1c,
+    EQ: 0x17, NEQ: 0x18, LT: 0x19, GT: 0x1a, LTE: 0x1b, GTE: 0x1c, POW: 0x1d,
     LOAD_VAR: 0x30, STORE_VAR: 0x31, MAKE_ARRAY: 0x32, GET_INDEX: 0x33, DECL_VAR: 0x34,
     MAKE_OBJECT: 0x35, SET_ITEM: 0x36, LOAD_LOCAL: 0x37, STORE_LOCAL: 0x38, FOR_LOCAL: 0x39,
-    FOR: 0x40, JMP: 0x41, JZ: 0x42, JZ_KEEP: 0x43, JNZ_KEEP: 0x4f, RETURN: 0x44, CALL: 0x45, ITER: 0x46, ENTER: 0x47,
-    FUNCTIONS: 0x48, LOAD_FN: 0x49, NOP: 0x4a, CLOSURE: 0x4b, LOAD_CALLEE: 0x4c,
+    FOR: 0x40, JMP: 0x41, JZ: 0x42, JNZ: 0x56, JZ_KEEP: 0x43, JNZ_KEEP: 0x4f, RETURN: 0x44, CALL: 0x45, ITER: 0x46, ENTER: 0x47,
+    FUNCTIONS: 0x48, LOAD_FN: 0x49, CLOSURE: 0x4b, LOAD_CALLEE: 0x4c,
     CALL_METHOD: 0x4d, AWAIT: 0x4e,
     GET_INDEX_OR_NULL: 0x3a, CALL_SPREAD: 0x50, CALL_METHOD_SPREAD: 0x51,
     TRY: 0x52, END_TRY: 0x53, THROW: 0x54, REST: 0x55,
@@ -795,6 +795,11 @@ export class VM {
                     else { const r = x % y; this.push(Object.is(r, -0) ? 0 : r); }
                     break;
                 }
+                case 0x1d: /* POW, como math.pow: lo que no es un número cuenta como 0 */ {
+                    const b = this.pop(), a = this.pop();
+                    this.push(Math.pow(typeof a === "number" ? a : 0, typeof b === "number" ? b : 0));
+                    break;
+                }
                 case 0x15: /* NEG */ {
                     const a = this.pop();
                     this.push(a === null ? null : typeof a === "number" ? (a === 0 ? 0 : -a) : -toNumber(a));
@@ -933,7 +938,7 @@ export class VM {
                     }
                     break;
                 }
-                case 0x4a: case 0x55: /* NOP, REST */ break;
+                case 0x55: /* REST */ break;
                 case 0x52: /* TRY */ {
                     const off = this.i32();
                     this.tries.push({ depth: this.frames.length, sp: this.stack.length, pc: this.pc + off });
@@ -976,6 +981,7 @@ export class VM {
                 }
                 case 0x41: /* JMP */ { const off = this.i32(); this.pc += off; break; }
                 case 0x42: /* JZ */ { const off = this.i32(); if (!truthy(this.pop())) this.pc += off; break; }
+                case 0x56: /* JNZ */ { const off = this.i32(); if (truthy(this.pop())) this.pc += off; break; }
                 // a && b / a || b: si a decide, salta y queda; si no, se saca.
                 case 0x43: case 0x4f: /* JZ_KEEP, JNZ_KEEP */ {
                     const off = this.i32();

@@ -11,7 +11,7 @@ import { KDict, KTime, KEntry } from "./values.js";
 
 export const KINTSUGI_MAGIC = 0x4b494e54;   // "KINT"
 // La única versión que se lee: la misma que kit/vm/include/bytecode.h de Kintsugi.
-export const BYTECODE_VERSION = 10;
+export const BYTECODE_VERSION = 11;
 export const BC_OPERAND_REF = 0x7e;
 
 export const TYPE = Object.freeze({

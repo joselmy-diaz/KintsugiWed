@@ -531,7 +531,7 @@ function move(e) { pts = [20, 20, 4, 16711680, 1]; }
 function nudge(e) { pts[0] = pts[0] + 1; }
 function App() {
     return <column>
-        <canvas width="100" height="100" points={pts}/>
+        <canvas width="100" height="100" points={pts} lines={[0, 0, pts[0], 9, 2, 255, 1]}/>
         <button onClick={move}>Move</button>
         <button onClick={nudge}>Nudge</button>
     </column>;
@@ -553,6 +553,8 @@ async function canvasTest() {
         if (!view.update() || view.html !== html) problems.push(`  ${what}: update() does not say that the page must be painted`);
     }
     if (view.update()) problems.push("  nothing changed but update() says so");
+    const lines = view.canvasPoints(view.nodes.findIndex((n) => n.name === "canvas"), "lines");
+    if (lines.join() !== "0,0,21,9,2,255,1") problems.push(`  its lines are ${lines.join()}`);
     view.close();
     await running;
     return problems;

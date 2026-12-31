@@ -1,0 +1,17 @@
+!# import "trama"
+// onend, lazy y las fotos que se piden al acercarse (run_dom.js).
+var rows = [];
+var told = 0;
+function more() { var i = 0; while (i < 20) { rows.push("row " + rows.length); i += 1; } rows = rows; }
+more();
+function App() {
+    return <ui>
+        <text id="told" h-6>{told}</text>
+        <scroll id="list" h-200 w-full gap-2 lazy onend={() => { told += 1; if (rows.length < 60) { more(); } }}>
+            {rows.map(r => <column h-30 w-full><text>{r}</text></column>)}
+        </scroll>
+        <image id="photo" src="photo.png" srcset="photo-3.webp 3w, photo-9.webp 9w" alt="A <dog>" width={10} height={10}/>
+        <image id="icon" src="icon.svg" width={10} height={10}/>
+    </ui>;
+}
+await trama.window(App, {title: "lazy"});

@@ -95,7 +95,7 @@ const LAYER_ATTRIBUTES = ["position", "top", "right", "bottom", "left", "z", "an
 // Lo que tiene toda caja (MARKUP_BOX_ATTRIBUTES en markup.c).
 const PADDING = ["padding", "padding-top", "padding-right", "padding-bottom", "padding-left"];
 const BOX = ["background", ...PADDING, "radius", "border", "border-width", "shadow", "shadow-color"];
-const CONTAINER = [...BOX, "gap", "width", "height", "direction", "align", "valign", "justify", "clip", "modal", "onClose", "as", "href", "action"];
+const CONTAINER = [...BOX, "gap", "width", "height", "direction", "align", "valign", "justify", "clip", "lazy", "modal", "onClose", "as", "href", "action"];
 const FIELD = [...BOX, "color", "size", "width", "height", "bind", "placeholder", "placeholder-color",
     "font", "bold", "disabled", "onChange"];
 // Lo que es para la web (en el escritorio no hacen nada): qué es (as), adónde va y qué envía.
@@ -104,26 +104,31 @@ const AS = { text: ["h1", "h2", "h3", "h4", "h5", "h6", "p", "strong", "em", "li
 const WEB = ["as", "href", "action"];
 /** href: una ruta, #algo o una dirección http, https, mailto o tel. Nunca javascript:. */
 const hrefValid = (text) => text !== "" && !/[\x00-\x20\x7f\\]/.test(text) && (!/^[^/?#]*:/.test(text) || /^(https?|mailto|tel):/i.test(text));
+/** "a-320.webp 320w, a-640.webp 640w": copias de una imagen y su ancho. [[dirección, ancho]...], o null. */
+export const readSrcset = (text) => {
+    const list = text.split(",").map((one) => /^ *([^ ]+) +([1-9][0-9]{0,4}w) *$/.exec(one));
+    return list.every((m) => m && hrefValid(m[1])) ? list.map((m) => [m[1], m[2]]) : null;
+};
 const TAG_ATTRIBUTES = {
     ui: ["background", ...PADDING, "gap", "width", "height", "direction", "align", "valign", "justify", "as", "action"],
     column: CONTAINER,
     row: CONTAINER,
-    grid: [...WEB, ...BOX, "gap", "width", "height", "columns", "clip", "modal", "onClose"],
+    grid: [...WEB, ...BOX, "gap", "width", "height", "columns", "clip", "lazy", "modal", "onClose"],
     text: ["as", "href", ...BOX, "width", "height", "align", "valign", "color", "size", "underline", "selectable", "bind",
         "ansi", "font", "bold"],
     button: ["href", "type", ...BOX, "color", "size", "width", "height", "gap", "align", "valign", "clip", "font", "bold", "disabled"],
     input: [...FIELD, "onSubmit", "type", "min", "max", "step"],
     textarea: [...FIELD, "colors", "wrap"],
     rect: ["color", "width", "height", "radius", "border", "border-width", "shadow", "shadow-color"],
-    scroll: [...CONTAINER, "stick"],
+    scroll: [...CONTAINER, "stick", "onend"],
     spacer: ["width", "height"],
     separator: ["color", "thickness", "orientation", "width", "height"],
-    image: ["src", "width", "height", "fit", "border", "border-width"],
+    image: ["src", "srcset", "alt", "width", "height", "fit", "border", "border-width"],
     video: ["src", "width", "height", "fit", "autoplay", "loop", "muted", "controls", "border", "border-width"],
-    canvas: ["points", "background", "width", "height", "radius", "border", "border-width"],
+    canvas: ["points", "lines", "background", "width", "height", "radius", "border", "border-width"],
     outlet: [...BOX, "src", "gap", "width", "height", "direction"],
 };
-const NOT_RESPONSIVE = [...WEB, "bind", "colors", "wrap", "stick", "disabled", "modal", "onClose", "onChange", "onSubmit", "type", "min", "max", "step", "ansi", "fit", "placeholder", "src", "autoplay", "loop", "muted", "controls"];
+const NOT_RESPONSIVE = [...WEB, "bind", "colors", "wrap", "stick", "onend", "lazy", "disabled", "modal", "onClose", "onChange", "onSubmit", "type", "min", "max", "step", "ansi", "fit", "placeholder", "src", "srcset", "alt", "autoplay", "loop", "muted", "controls"];
 
 export const TAGS = ["ui", "column", "row", "grid", "scroll", "text", "button", "input", "textarea",
     "context", "spacer", "separator", "rect", "image", "video", "canvas", "outlet"];
@@ -603,7 +608,7 @@ export function makeText(doc, text, line) {
 // número de una función, el campo de un bind) no cuenta para que sean los mismos.
 const KNOWN = new Recent(4096);
 let nextKnown = 1;
-const isReference = (name) => name === "bind" || name === "menu" || name === "points" || (name.startsWith("on") && !name.includes(":"));
+const isReference = (name) => name === "bind" || name === "menu" || name === "points" || name === "lines" || (name.startsWith("on") && !name.includes(":"));
 
 // Cada nombre y valor con su longitud delante: ningún texto puede imitar a otros atributos.
 function knownKey(name, attributes) {
@@ -722,7 +727,7 @@ const LAYER_VALUES = {
     anchor: ["center", "top", "bottom", "left", "right", "top-left", "top-right", "bottom-left", "bottom-right"],
     drag: ["true", "false", "x", "y"],
     resize: ["true", "false", "x", "y"],
-    "drag-handle": ["true", "false"], clip: ["true", "false"], draggable: ["true", "false"], "drop-zone": ["true", "false"],
+    "drag-handle": ["true", "false"], clip: ["true", "false"], lazy: ["true", "false"], draggable: ["true", "false"], "drop-zone": ["true", "false"],
 };
 
 /** trama_ui_validate_styles: los valores de los atributos. Devuelve el error o null. */
@@ -753,6 +758,11 @@ export function validateStyles(node) {
             if (!hrefValid(value)) return `'href' must be a path or an http, https, mailto or tel address (line ${line})`;
             continue;
         }
+        if (name === "srcset") {
+            if (!readSrcset(value)) return `'srcset' must be pictures and their widths, like a-320.webp 320w, a-640.webp 640w (line ${line})`;
+            continue;
+        }
+        if (name === "alt") continue;
         if (name === "action") {
             if (!/^\/(?!\/)/.test(value) || !hrefValid(value)) return `'action' must be a path of the site, like /api/notes (line ${line})`;
             continue;
@@ -762,7 +772,7 @@ export function validateStyles(node) {
             continue;
         }
         // type, min, max y step: inputError, al acabar el bucle.
-        if (["type", "min", "max", "step", "bind", "placeholder", "points", "menu", "colors"].includes(name)) continue;
+        if (["type", "min", "max", "step", "bind", "placeholder", "points", "lines", "menu", "colors"].includes(name)) continue;
         if (["underline", "selectable", "ansi", "autoplay", "loop", "muted", "controls", "bold", "disabled", "modal", "wrap"].includes(name)) {
             if (value !== "true" && value !== "false") return `'${name}' must be true or false (line ${line})`;
             continue;

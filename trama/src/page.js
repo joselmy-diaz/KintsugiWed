@@ -66,27 +66,35 @@ function fetchWith(answers) {
 }
 
 /** kbc: su dirección; modules: {nombre: dirección}, los que ejecuta el servidor; args: los primeros de args();
- *  themes: los del sitio; answers: lo que ya pidió el servidor; version: la de la app instalada, para no volver a preguntar por sus imágenes; lines: si hay un .map con las líneas; ahead: bajar también lo que no usa este programa pero sí otros (la portada). ?theme= y ?arg= salen de la barra. */
-export async function start({ kbc, args = [], modules, themes, answers, version, lines = true, ahead = false }) {
+ *  themes: los del sitio; answers: lo que ya pidió el servidor; version: la de la app instalada, para no volver a preguntar por sus imágenes; lines: si hay un .map con las líneas; ahead: bajar también lo que no usa este programa pero sí otros (la portada). routes: {base, others}, si sus rutas son direcciones de verdad (routes.js); titled: el título ya es el de esta ruta. ?theme= y ?arg= salen de la barra. */
+export async function start({ kbc, args = [], modules, themes, answers, version, routes = null, titled = false, lines = true, ahead = false }) {
     const params = new URLSearchParams(location.search);
     const base = new URL(kbc, location.href), theme = siteTheme(themes);
     const urls = new Recent(1024);   // la de cada icono se pregunta en cada dibujo
     const url = (src) => { const u = new URL(src, base); return u.origin === location.origin ? u.pathname + u.search : u.href; };
     // Una imagen que ya se vio se queda en memoria: si su elemento se quita y se vuelve a
     // crear (cambiar de vista), sale ya pintada y no en blanco hasta releerla del disco.
+    // Los dibujos (.svg, los iconos) se piden enseguida; una foto, solo cuando se va a ver
+    // (loading="lazy", render.js), y se guarda al llegar.
     const images = new Recent(256);
     const found = (src) => {
         const plain = url(src), image = /\.(svg|png|webp|jpe?g|gif)$/i.test(plain);
         const at = urls.set(src, image && version && plain.startsWith(new URL(".", base).pathname) ? `${plain}?v=${version}` : plain);
-        if (image && !images.get(at)) images.set(at, Object.assign(new Image(), { src: at }));
+        if (/\.svg$/i.test(plain) && !images.get(at)) keep(at);
         return at;
     };
+    const keep = (at) => images.set(at, Object.assign(new Image(), { src: at }));
+    document.addEventListener("load", ({ target }) => {
+        if (target instanceof HTMLImageElement && target.loading === "lazy" && !images.get(target.getAttribute("src"))) keep(target.getAttribute("src"));
+    }, true);
     const vm = new VM({
         write: show,
         log: (level, text) => { console[level === "ERROR" ? "error" : "warn"](text); show(`[${level}] ${text}\n`); },
         plugins: { trama },
         host: {
             mount: document.body,
+            routes,
+            titled,
             args: [...args, ...params.getAll("arg")],
             theme: params.get("theme") || theme.current(),
             watchTheme: params.get("theme") ? undefined : theme.watch,
@@ -101,7 +109,7 @@ export async function start({ kbc, args = [], modules, themes, answers, version,
     try {
         // El programa y, a la vez, las líneas para los errores (NOMBRE.kbc.map, si kintsugictl lo dejó).
         const [response, map] = await Promise.all([fetch(base),
-            lines ? fetch(new URL(`${base.href}.map`)).then((r) => (r.ok ? r.text() : null), () => null) : null]);
+            lines ? fetch(new URL(`${base.pathname}.map`, base)).then((r) => (r.ok ? r.text() : null), () => null) : null]);
         if (!response.ok) throw new Error(`${kbc}: ${response.status} ${response.statusText}`);
         const code = await response.arrayBuffer();
         Object.assign(vm.plugins, await pluginsNamed(code, OPTIONAL));

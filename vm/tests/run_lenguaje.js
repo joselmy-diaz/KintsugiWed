@@ -25,6 +25,7 @@ const SKIP = new Map([
     ["big_ints", "numbers are doubles: exact up to 2^53"],
     ["vm_run", "vm.run (VMs in other threads)"],
     ["vm_module", "vm.run and vm.state (VMs in other threads)"],
+    ["cycles", "counts the live objects of the C VM (vm.state); here JavaScript frees them"],
     ["waiters", "await inside map blocks the thread"],
 ]);
 

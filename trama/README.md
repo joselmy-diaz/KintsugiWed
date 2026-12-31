@@ -27,7 +27,7 @@ La dirección acepta `?theme=nord` y `?arg=...` (para `args()`).
 | Clave | Para qué |
 |---|---|
 | `mount` | Elemento donde se monta la ventana (por defecto `document.body`, y entonces ocupa la página entera; en otro, el `width` y `height` del programa) |
-| `url(src)` | Dirección de imágenes y videos (`<image src>`) |
+| `url(src)` | Dirección de imágenes y videos (`<image src>` y `srcset`). Una foto se pide al acercarse a ella; un `.svg`, enseguida |
 | `readFile(ruta)` | Leer el tema de un archivo (`theme: "mi.conf"`) |
 | `theme` | Tema por defecto si el script no da uno |
 | `page` | La ventana del navegador, para las rutas. `null`: no tocar la dirección (una app dentro de otra página) |
@@ -41,7 +41,7 @@ Sin DOM (Node) la ventana se construye igual y se cierra tras
 | Función | En la web |
 |---|---|
 | `element`, `each`, `watch`, `markup`, `check`, `validate`, `measure`, `mouse`, `copy`, `replay`, `scroll`, `match` | Igual que en C |
-| `route`, `go`, `back`, `forward` | Igual que en C, con la dirección del navegador: `/app#/notes/3`. Recargar conserva la ruta, no las variables del programa. `back` y `forward` cambian la ruta un momento después |
+| `route`, `go`, `back`, `forward` | Igual que en C, con la dirección del navegador: `/app#/notes/3`, o `/notes/3` en una página de `"/*"` de un sitio (KintsugiServer/`site`). Recargar conserva la ruta, no las variables del programa. `back` y `forward` cambian la ruta un momento después |
 | `window(App, opciones)` | Monta `App` en `host.mount`. `title`, `width`, `height`, `theme`, `onframe`, `max_fps`, `frames`. Devuelve una espera que termina al cerrar |
 | `screen(App, opciones)` | Igual, a pantalla completa |
 | `parse`, `load`, `components` | Todavía no: dan `{error: "the .trama parser is not available in the web version yet"}` |

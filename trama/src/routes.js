@@ -3,6 +3,10 @@
 // en la dirección, y el historial es el del navegador: atrás, adelante,
 // recargar y copiar el enlace funcionan solos.
 //
+// Una página de "/*" en un sitio (KintsugiServer) tiene direcciones de verdad, sin #:
+// `real` dice desde dónde son suyas y cuáles de debajo son de otros. Las viejas, con #,
+// siguen llevando a su sitio y se cambian por la de ahora.
+//
 // Sin navegador (Node) el historial es una lista, como en C.
 
 import { KDict } from "../../vm/src/values.js";
@@ -55,17 +59,29 @@ function clean(text) {
     return write(read(text));
 }
 
+/** ¿Es `path` de "/notes/:id" o de "/public/" y un *? */
+function under(pattern, path) {
+    const wanted = pattern.split("/").filter(Boolean), parts = path.split("/").filter(Boolean);
+    const open = wanted.at(-1) === "*" && wanted.pop() === "*";
+    return (open ? parts.length >= wanted.length : parts.length === wanted.length) &&
+        wanted.every((piece, i) => piece[0] === ":" || decode(piece) === decode(parts[i]));
+}
+
 export class Routes {
-    /** asked: la ruta que dan desde fuera (KINTSUGI_ROUTE); page: la ventana del navegador, o null. */
-    constructor(asked, page, onError) {
+    /** asked: la ruta que dan desde fuera (KINTSUGI_ROUTE); page: la ventana del navegador, o null;
+     *  real: {base, others}, si las direcciones son de verdad. */
+    constructor(asked, page, onError, real = null) {
         this.version = 0;
         this.given = false;
         this.entries = ["/"];
         this.current = 0;
         this.page = page?.history && page.location ? page : null;
         this.listeners = new Set();
+        this.others = real?.others ?? [];
+        this.base = this.page && real ? real.base.replace(/\/+$/, "") : null;   // null: detrás de #
         const hash = this.page?.location.hash || "";
         if (starts(hash)) asked = hash;
+        else if (this.base !== null && this.own(this.page.location) !== "/") asked = this.own(this.page.location);
         if (this.page) this.current = this.last = this.page.history.state?.trama ?? 0;
         if (!asked) return;
         try {
@@ -83,7 +99,7 @@ export class Routes {
         if (this.page) {
             if (!replace) this.last = ++this.current;
             this.now = text;
-            this.page.history[replace ? "replaceState" : "pushState"]({ trama: this.current }, "", `#${text}`);
+            this.page.history[replace ? "replaceState" : "pushState"]({ trama: this.current }, "", this.stays(text, replace) ? undefined : this.address(text));
         } else if (replace) {
             this.entries[this.current] = text;
         } else {
@@ -91,6 +107,32 @@ export class Routes {
             this.current = this.entries.length - 1;
         }
         for (const f of this.listeners) f();
+    }
+
+    /** Ya es la dirección que hay: se deja como está, con su #parte. */
+    stays(text, replace) {
+        if (!replace || this.base === null || starts(this.page.location.hash)) return false;
+        const { pathname, search } = this.page.location;
+        return pathname + search === this.address(text);
+    }
+
+    /** La ruta en la barra del navegador. */
+    address(text) { return this.base === null ? `#${text}` : this.base + text; }
+
+    /** La ruta de una dirección de verdad de este programa; null si es de otro. */
+    own({ pathname, search }) {
+        if (this.base === null || (pathname !== this.base && !pathname.startsWith(`${this.base}/`))) return null;
+        if (this.others.some((other) => under(other, pathname))) return null;
+        return (pathname.slice(this.base.length) || "/") + search;
+    }
+
+    /** Un enlace que se pulsa: true si era de este programa, que ya está en esa ruta. */
+    follows(url) {
+        if (url.origin !== this.page?.location.origin) return false;
+        const text = this.base !== null && !url.hash ? this.own(url) : null;
+        if (text === null) return false;
+        this.go(text, null);
+        return true;
     }
 
     /** Al abrir la ventana: `fallback` es la ruta si nadie dio otra. */
@@ -118,10 +160,10 @@ export class Routes {
     moved() {
         const { hash } = this.page.location, state = this.page.history.state?.trama;
         let text = "/";
-        try { text = starts(hash) ? clean(hash) : "/"; } catch { /* demasiado larga: la primera */ }
+        try { text = starts(hash) ? clean(hash) : clean(this.own(this.page.location) ?? "/"); } catch { /* demasiado larga: la primera */ }
         this.current = state ?? this.current + 1;
         this.last = state === undefined ? this.current : Math.max(this.last, this.current);
-        if (state === undefined) this.page.history.replaceState({ trama: this.current }, "", hash || undefined);
+        if (state === undefined) this.page.history.replaceState({ trama: this.current }, "", this.base === null ? hash || undefined : starts(hash) ? this.address(text) : undefined);
         if (text === this.text) return;
         this.now = text;
         this.version++;

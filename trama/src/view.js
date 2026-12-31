@@ -15,7 +15,7 @@ import { getAttribute } from "./markup.js";
 import { fieldValue, inputSpec, inputValid, isControl, isNumeric, numberToStore } from "./input_type.js";
 import { parseFloatText } from "./format.js";
 
-const POINTER = ["onClick", "onhover", "onmousedown", "onmouseup", "onmousemove", "onwheel", "onClose",
+const POINTER = ["onClick", "onhover", "onmousedown", "onmouseup", "onmousemove", "onwheel", "onend", "onClose",
     "ondragstart", "ondragend", "ondragenter", "ondragleave", "ondrop"];
 const KEYS = ["onkeydown", "onkeyup", "onkey"];
 
@@ -421,9 +421,10 @@ export class View {
         this.call(onselect, event);
     }
 
-    /** Los puntos de un <canvas>: [x, y, radio, color 0xRRGGBB, alfa] seguidos. */
-    canvasPoints(index) {
+    /** Los puntos de un <canvas>: [x, y, radio, color 0xRRGGBB, alfa] seguidos; con `name` "lines", sus líneas:
+        [x1, y1, x2, y2, grosor, color, alfa]. */
+    canvasPoints(index, name = "points") {
         const node = this.nodes[Number(index)];
-        return node ? documentPoints(this.doc, getAttribute(node, "points")) || [] : [];
+        return node ? documentPoints(this.doc, getAttribute(node, name)) || [] : [];
     }
 }

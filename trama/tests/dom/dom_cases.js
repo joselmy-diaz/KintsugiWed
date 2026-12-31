@@ -287,6 +287,27 @@ const scrollInRow = () => check("a <scroll> inside a row scrolls with the wheel 
     }
 });
 
+const endOfList = () => check("onend asks for more near the end, once for each length", async (expect) => {
+    const p = await open("lazy");
+    if (!p.view) { expect(false, `the program did not open: ${p.logs.join("; ")}`); return; }
+    const count = () => p.$("list").children.length, told = () => Number(p.$("told").textContent);
+    try {
+        await pause(200);
+        const view = p.$("list").clientHeight;
+        expect(count() === 20 && told() === 0, `at the top: ${count()} rows, told ${told()}`);
+        expect(getComputedStyle(p.$("list").firstElementChild).contentVisibility === "auto", "lazy: a child is not content-visibility: auto");
+        await turnWheel(p.$("list"), p.$("list").scrollHeight - view * 1.5);
+        await pause(200);
+        expect(count() === 40 && told() === 1, `near the end: ${count()} rows, told ${told()}`);
+        for (let i = 0; i < 6; i++) { await turnWheel(p.$("list"), 5000); await pause(150); }
+        expect(count() === 60 && told() === 3, `at the end: ${count()} rows, told ${told()}, not 60 and 3`);
+        expect(p.$("photo").loading === "lazy" && p.$("photo").decoding === "async" && p.$("icon").loading !== "lazy", "a photo waits until it is near; an icon does not");
+        const photo = p.$("photo");
+        expect(photo.alt === "A <dog>" && p.$("icon").getAttribute("alt") === "", `alt: ${photo.alt}`);
+        expect(/photo-3\.webp 3w, .*photo-9\.webp 9w$/.test(photo.getAttribute("srcset")) && photo.getAttribute("sizes") === "auto, 100vw" && photo.outerHTML.indexOf("srcset") < photo.outerHTML.indexOf(" src="), `srcset: ${photo.outerHTML}`);
+    } finally { await p.close(); }
+});
+
 const sameSizes = () => check("what is not a <scroll> or a field keeps the size of its content", async (expect) => {
     const at = async (kind, f) => using("layout", [kind], (p) => f(p.$))(expect);
     await at("auto", ($) => expect(near($("s").offsetHeight, 200) && near($("r").offsetHeight, 200), `auto: ${$("s").offsetHeight} in ${$("r").offsetHeight}`));
@@ -422,7 +443,7 @@ const randomDom = (seconds) => check("random changes: the patched DOM is the one
 
 export async function run(seconds = 8) {
     const results = [];
-    for (const test of [drawNow, hiddenFrames, shiftedRows, mouseEvents, wheelFrame, wheelGone, fields, foreign, keysCost, scrollInRow, sameSizes, minZero, fieldWidths, programScroll, stickBottom, wrapLines]) results.push(await test());
+    for (const test of [drawNow, hiddenFrames, shiftedRows, mouseEvents, wheelFrame, wheelGone, endOfList, fields, foreign, keysCost, scrollInRow, sameSizes, minZero, fieldWidths, programScroll, stickBottom, wrapLines]) results.push(await test());
     results.push(await randomDom(seconds));
     return results;
 }

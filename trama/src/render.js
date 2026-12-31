@@ -5,7 +5,7 @@
 
 import {
     attributeAtWidth, attributeState, getAttribute, transitionKind, transitionValid, easeValid, easeCss, easeDuration, isSpring,
-    KEYFRAMES, PRESENCES, SPRING_MS, STATES,
+    KEYFRAMES, PRESENCES, SPRING_MS, STATES, readSrcset,
 } from "./markup.js";
 import { Recent } from "./recent.js";
 import { inputFraction, inputSpec, inputValid, isControl, isNumeric } from "./input_type.js";
@@ -16,7 +16,7 @@ import { escapeHtml, formatF, formatG, parseFloatText, parseUnsigned } from "./f
 // Atributo de transformación, su variable de CSS y su unidad.
 const TRANSFORMS = [["translate-x", "--tx", "px"], ["translate-y", "--ty", "px"], ["rotate", "--rt", "deg"], ["scale", "--sc", ""]];
 
-export const POINTER_EVENTS = ["onClick", "onhover", "onmousedown", "onmouseup", "onmousemove", "onwheel", "onkeydown", "onkeyup", "onkey", "onresize", "onChange", "onSubmit", "onClose",
+export const POINTER_EVENTS = ["onClick", "onhover", "onmousedown", "onmouseup", "onmousemove", "onwheel", "onend", "onkeydown", "onkeyup", "onkey", "onresize", "onChange", "onSubmit", "onClose",
     "ondragstart", "ondragend", "ondragenter", "ondragleave", "ondrop"];
 
 const TRANSPARENT = [0, 0, 0, 0];
@@ -750,11 +750,16 @@ class Render {
         const video = node.name === "video";
         let out = video ? '<video class="m' : '<img class="m';
         out += this.motionClasses(node, "background");
-        out += video ? '" playsinline' : '" alt=""';
+        out += video ? '" playsinline' : `" alt="${escapeHtml(getAttribute(node, "alt") ?? "")}"`;
+        // Una foto se pide al acercarse a ella; un dibujo (los iconos) pesa poco y se quiere ya.
+        if (!video && !/\.svg(?:[?#]|$)/i.test(url)) out += ' loading="lazy" decoding="async"';
         out += this.nodeAttributes(node, false);
+        // Antes que src, para que el navegador no pida también la grande. sizes="auto": lo que mide en la página.
+        const copies = video ? null : readSrcset(getAttribute(node, "srcset") ?? "")?.map(([at, width]) => [this.url(at), width]);
+        if (copies?.every(([at]) => at !== null)) out += ` sizes="auto, 100vw" srcset="${escapeHtml(copies.map((c) => c.join(" ")).join(", "))}"`;
         out += ` src="${escapeHtml(url)}"`;
         if (video) {
-            if (this.flag(node, "autoplay", true)) out += " autoplay data-autoplay";
+            if (this.flag(node, "autoplay", true)) out += " autoplay data-autoplay"; else out += ' preload="metadata"';
             if (this.flag(node, "loop", false)) out += " loop";
             if (this.flag(node, "muted", false)) out += " muted";
             if (this.flag(node, "controls", true)) out += " controls";
@@ -842,6 +847,8 @@ class Render {
         out += this.motionClasses(node, "background") + '"';
         out += this.nodeAttributes(node, scroll) + this.tagAttributes(node);
         if (scroll && getAttribute(node, "stick") === "bottom") out += ' data-stick="bottom"';
+        // El navegador no coloca ni pinta lo de dentro mientras no esté cerca de la pantalla.
+        if (this.flag(node, "lazy", false)) out += " data-lazy";
         out += ' style="';
         out += this.place(node, () => this.cssSize(this.size(node, "width", 0), true, parentHorizontal) +
             this.cssSize(this.size(node, "height", 0), false, parentHorizontal));
@@ -994,6 +1001,7 @@ export const BASE_CSS = [
         "60%{transform:translateX(4px)}70%{transform:translateX(-2px)}80%{transform:translateX(2px)}" +
         "90%{transform:translateX(-1px)}}",
     ".trama-root .missing{flex:0 0 auto}",
+    ".trama-root [data-lazy]>*{content-visibility:auto;contain-intrinsic-block-size:auto 320px}",
     ".trama-root canvas.trama-canvas{position:absolute;inset:0;width:100%;height:100%}",
 ].join("\n");
 

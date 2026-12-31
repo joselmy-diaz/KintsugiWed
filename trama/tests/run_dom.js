@@ -98,7 +98,7 @@ async function finish(code) {
 try {
     // Los programas de las pruebas, compilados.
     cpSync(join(here, "dom"), work, { recursive: true });
-    for (const name of ["fields", "clicks", "wheel", "mouse", "keys", "frames", "rows", "layout", "scrolls", "wrap"]) execFileSync(cli, ["-i", `${name}.pz`], { cwd: work, stdio: "pipe" });
+    for (const name of ["fields", "clicks", "wheel", "mouse", "keys", "frames", "rows", "layout", "scrolls", "wrap", "lazy"]) execFileSync(cli, ["-i", `${name}.pz`], { cwd: work, stdio: "pipe" });
     // Una app exportada (kintsugictl web --export), en una subcarpeta y con un archivo suyo.
     const host = process.argv[4];
     if (host) {

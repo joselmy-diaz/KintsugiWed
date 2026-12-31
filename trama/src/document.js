@@ -73,7 +73,7 @@ export function buildDocument(view, basePath = "", vm = null) {
                 text = `${BIND_MARK}${index}.${field}`;
             } else if (key === "class" && typeof value === "boolean") {
                 continue;   // class={active && "bg-primary"} con active a false
-            } else if (key === "points" && Array.isArray(value)) {
+            } else if ((key === "points" || key === "lines") && Array.isArray(value)) {
                 text = POINTS_MARK + doc.canvases.length;
                 doc.canvases.push(value);
             } else if (isCallable(value)) {
